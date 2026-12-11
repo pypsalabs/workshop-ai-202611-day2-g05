@@ -134,6 +134,18 @@ def base_map(ax, countries):
     st.map_axes(ax)
 
 
+def save(fig, fn):
+    """Save with the run label in the figure title, so every figure says which model run it shows."""
+    tag = f"Lauf: {LABEL}"
+    if fig._suptitle is not None:
+        fig._suptitle.set_text(f"{fig._suptitle.get_text()}  |  {tag}")
+    else:
+        fig.suptitle(f"{tag}  |  week of {WEEK}", x=0.01, ha="left", fontsize=8, fontweight="normal",
+                     color=st.TICK)
+    fig.savefig(fn, dpi=200)
+    plt.close(fig)
+
+
 # --------------------------------------------------------------------------- market
 
 
@@ -153,8 +165,7 @@ def plot_price(df, tz, fn):
     ax.set_title(title, loc="left")
     ax.legend(loc="upper right", ncols=2, frameon=False)
     day_axis(ax, t)
-    fig.savefig(fn, dpi=300)
-    plt.close(fig)
+    save(fig, fn)
 
 
 def plot_exchange(exp, tz, fn):
@@ -183,8 +194,7 @@ def plot_exchange(exp, tz, fn):
     ax.set_xticks(range(len(weekly)), weekly.index)
     ax.axhline(0, color=st.TEXT, lw=0.5)
     ax.set_title(f"Week, GWh (net {weekly.sum():,.0f})", loc="left")
-    fig.savefig(fn, dpi=300)
-    plt.close(fig)
+    save(fig, fn)
 
 
 def plot_generation(gen, load, tz, fn):
@@ -206,8 +216,7 @@ def plot_generation(gen, load, tz, fn):
     st.legend_squares(ax, items, loc="upper left", bbox_to_anchor=(1.07, 1), title="GWh in week",
                       title_fontsize=7.5, fontsize=7.5)
     day_axis(ax, t)
-    fig.savefig(fn, dpi=300)
-    plt.close(fig)
+    save(fig, fn)
 
 
 def plot_res_map(n, sns, fn):
@@ -246,8 +255,7 @@ def plot_res_map(n, sns, fn):
         st.colorbar(fig, plt.cm.ScalarMappable(norm=norm, cmap=cmap), cax, "GWh in week")
     fig.suptitle(f"Wind and solar generation in Germany (market run), week of {WEEK}", x=0.01,
                  ha="left", fontweight="bold")
-    fig.savefig(fn, dpi=300)
-    plt.close(fig)
+    save(fig, fn)
     return pd.DataFrame({"wind_onshore_gwh": wind_on, "wind_offshore_gwh": wind_off, "solar_gwh": solar}).fillna(0)
 
 
@@ -285,8 +293,7 @@ def plot_merit_order(mo, load, price, n, sns, fn):
     note = "Not in the curve: storage and reservoirs (" + ", ".join(f"{k} {v:.1f} GW" for k, v in su.items()) + \
         "), imports. Wind and solar at weekly mean availability."
     ax.annotate(note, (0, -0.2), xycoords="axes fraction", fontsize=7, color=st.FAINT)
-    fig.savefig(fn, dpi=300)
-    plt.close(fig)
+    save(fig, fn)
 
 
 # --------------------------------------------------------------------------- grid
@@ -353,8 +360,7 @@ def plot_curtailment(cg, cm, obs, n, tz, fn):
     st.colorbar(fig, plt.cm.ScalarMappable(norm=norm, cmap="Reds"), cax, "GWh in week")
     fig.suptitle(f"Curtailment of wind and solar in Germany caused by the grid (grid minus market run), "
                  f"week of {WEEK}", x=0.01, ha="left", fontweight="bold")
-    fig.savefig(fn, dpi=300)
-    plt.close(fig)
+    save(fig, fn)
     return by_g, per_bus
 
 
@@ -405,8 +411,7 @@ def plot_line_loading(ll, n, fn):
                  fontweight="bold")
     fig.text(0.01, 0.915, f"Usable limit = 70 % of thermal rating (s_max_pu). {len(lim)} of {len(ll)} branches reach it "
              f"at least once; width = rating; dashed = DC.", fontsize=7.5, color=st.TICK)
-    fig.savefig(fn, dpi=300)
-    plt.close(fig)
+    save(fig, fn)
 
 
 # --------------------------------------------------------------------------- main
@@ -422,6 +427,7 @@ if __name__ == "__main__":
 
     params = snakemake.params
     WEEK = snakemake.wildcards.week
+    LABEL = params.label
     tz = params.timezone
     _, score_start, end = week_window(WEEK, params.lead_in_days, tz)
     out = Path(snakemake.output.directory)

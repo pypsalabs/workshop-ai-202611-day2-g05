@@ -19,6 +19,12 @@ BACKCAST = config["backcast"]
 BACKCAST_HORIZON = str(BACKCAST["horizon"])
 BACKCAST_DIR = RESULTS + "backcast/"
 
+# Name of a model run, shown in every report figure. Set by workshop/run_backcast.sh
+# (--config backcast_label=... backcast_run_id=...). With a run id, backcast_all
+# also archives the report to workshop/reports/<run id>/ for the group's repository.
+BACKCAST_LABEL = str(config.get("backcast_label") or "ohne Namen")
+BACKCAST_RUN_ID = config.get("backcast_run_id")
+
 
 wildcard_constraints:
     week=r"\d{4}-\d{2}-\d{2}",
@@ -129,16 +135,53 @@ rule backcast_report:
         lead_in_days=config_provider("backcast", "lead_in_days"),
         timezone=config_provider("backcast", "timezone"),
         price_zone=config_provider("backcast", "price_zone"),
+        label=BACKCAST_LABEL,
     message:
         "Writing the evaluation figures of the week of {wildcards.week}"
     script:
         scripts("backcast/report_week.py")
 
 
+if BACKCAST_RUN_ID:
+
+    rule backcast_archive:
+        input:
+            reports=expand(BACKCAST_DIR + "weeks/{week}/report", week=BACKCAST["weeks"]),
+            metrics=expand(BACKCAST_DIR + "weeks/{week}/metrics.csv", week=BACKCAST["weeks"]),
+            predictions=expand(
+                BACKCAST_DIR + "weeks/{week}/predictions.csv", week=BACKCAST["weeks"]
+            ),
+        output:
+            directory=directory(f"workshop/reports/{BACKCAST_RUN_ID}"),
+        params:
+            weeks=BACKCAST["weeks"],
+            label=BACKCAST_LABEL,
+        message:
+            "Archiving the report of run '{params.label}' to {output.directory}"
+        run:
+            import shutil
+
+            import pandas as pd
+
+            out = Path(output.directory)
+            for week, rep, met, pred in zip(
+                params.weeks, input.reports, input.metrics, input.predictions
+            ):
+                shutil.copytree(rep, out / week, ignore=shutil.ignore_patterns(".snakemake*"))
+                shutil.copy(met, out / week / "metrics.csv")
+                shutil.copy(pred, out / week / "predictions.csv")
+            summary = pd.concat([pd.read_csv(fn) for fn in input.metrics])
+            summary.insert(0, "run", params.label)
+            summary.round(3).to_csv(out / "metrics_summary.csv", index=False)
+
+
 rule backcast_all:
     input:
         metrics=expand(BACKCAST_DIR + "weeks/{week}/metrics.csv", week=BACKCAST["weeks"]),
         reports=expand(BACKCAST_DIR + "weeks/{week}/report", week=BACKCAST["weeks"]),
+        archive=(
+            [f"workshop/reports/{BACKCAST_RUN_ID}"] if BACKCAST_RUN_ID else []
+        ),
     output:
         summary=BACKCAST_DIR + "metrics_summary.csv",
     run:

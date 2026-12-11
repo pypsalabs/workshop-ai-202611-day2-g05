@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: MIT
+#
+# One named model run of both training weeks, with evaluation report, shared with the group.
+#
+#   workshop/run_backcast.sh "Gaspreis 2025" [extra config files ...]
+#
+# 1. solves both weeks (market and grid) and scores them (backcast_all),
+# 2. writes the report with the run name in every figure,
+# 3. archives it to workshop/reports/<date>_<name>/ together with what the model looked like
+#    (commit, changed files, diff of the model code),
+# 4. commits only that folder and pushes it (git pull --rebase first).
+#
+# Commit your model change before the run, so the report points to it.
+
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+if [ $# -lt 1 ] || [ -z "$1" ]; then
+    echo "Usage: $0 \"<name of the change>\" [extra config files ...]" >&2
+    exit 1
+fi
+label="$1"
+shift
+slug=$(printf '%s' "$label" | iconv -f utf-8 -t ascii//TRANSLIT 2>/dev/null | tr '[:upper:]' '[:lower:]' \
+    | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-60)
+run_id="$(date +%Y-%m-%d)_${slug}"
+out="workshop/reports/${run_id}"
+if [ -e "$out" ]; then
+    echo "$out exists already. Choose another name for this run." >&2
+    exit 1
+fi
+
+configs=(config/config.backcast.yaml "$@")
+pixi run snakemake backcast_all -c4 \
+    --config "backcast_label=${label}" "backcast_run_id=${run_id}" \
+    --configfile "${configs[@]}"
+
+# What the model looked like for this run
+model_paths=(workshop/calibration.py config rules scripts data/custom_extra_functionality.py)
+{
+    echo "# Lauf: ${label}"
+    echo
+    echo "- Datum: $(date '+%Y-%m-%d %H:%M')"
+    echo "- Von: $(git config user.name || echo unbekannt)"
+    echo "- Commit: $(git rev-parse --short HEAD) $(git log -1 --format=%s)"
+    echo "- Config-Dateien: ${configs[*]}"
+    dirty=$(git status --porcelain -- "${model_paths[@]}")
+    if [ -n "$dirty" ]; then
+        echo "- Nicht committete Änderungen am Modell (Diff in model.diff):"
+        echo '```'
+        echo "$dirty"
+        echo '```'
+    else
+        echo "- Modell entspricht dem Commit (keine offenen Änderungen)."
+    fi
+    echo
+    echo "## Scores"
+    echo
+    echo '```'
+    column -s, -t < "${out}/metrics_summary.csv" | cut -c1-200
+    echo '```'
+} > "${out}/RUN.md"
+git diff HEAD -- "${model_paths[@]}" > "${out}/model.diff"
+[ -s "${out}/model.diff" ] || rm "${out}/model.diff"
+cp workshop/calibration.py "${out}/calibration.py"
+
+git add "$out"
+git commit -q -m "Report of run: ${label}" -- "$out"
+git pull --rebase --autostash -q
+git push -q
+echo
+echo "Report of run '${label}' in ${out}/ (committed and pushed)."

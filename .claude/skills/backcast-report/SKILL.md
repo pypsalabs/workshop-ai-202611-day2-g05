@@ -11,27 +11,39 @@ SPDX-License-Identifier: CC-BY-4.0
 
 # Backcast evaluation report
 
-The rule `backcast_report` (in `rules/backcast.smk`, script `scripts/backcast/report_week.py`) runs
-automatically with every
+## Every model run is a named run
+
+Run the model **only** through
 
 ```bash
-pixi run snakemake backcast_all -c4 --configfile config/config.backcast.yaml
+workshop/run_backcast.sh "<short name of the change>" [extra config files ...]
 ```
 
-and rebuilds whenever a solve of the week changes. It takes about 10 seconds per week. A single week:
+e.g. `workshop/run_backcast.sh "Gaspreis 36 EUR/MWh"`. Ask the person for the name if it is not obvious
+from the change; it should say what changed, not how good it is. Commit the model change first (AGENTS.md:
+small commits), so the report points to it. The script
 
-```bash
-pixi run snakemake results/de-backcast-2025/backcast/weeks/2025-06-23/report -c4 \
-  --configfile config/config.backcast.yaml
-```
+1. runs `backcast_all` (both weeks, market and grid, scoring) with `--config backcast_label=... backcast_run_id=...`,
+2. writes the report with "Lauf: <name>" in the title of every figure,
+3. archives it to `workshop/reports/<date>_<slug>/<monday>/` with `metrics.csv`, `predictions.csv`, plus
+   `RUN.md` (who, when, commit, open changes, scores), `calibration.py` and `model.diff` if the model had
+   uncommitted changes,
+4. commits only that folder, runs `git pull --rebase --autostash` and pushes.
 
-After every model run, show the group the figures (read the PNGs) and point out what changed against the
-previous run and against the baseline in `workshop/backcast-baseline/`.
+It refuses a run id that exists already: pick another name. Both group members use the same script, so all
+runs of the group end up in `workshop/reports/`; `workshop/reports/*/metrics_summary.csv` compares them.
+The first run, `..._original`, is the unchanged baseline.
+
+After the run, show the person the figures (read the PNGs in the new folder) and say what changed against
+the previous run and against `..._original`.
+
+A plain `snakemake backcast_all` still writes the report to `results/` (label "ohne Namen") but does not
+archive or share it.
 
 ## Output
 
-`results/de-backcast-2025/backcast/weeks/<monday>/report/`, scored days only, local time. `results/` is
-not in git: every group member builds the report in their own workspace.
+`results/de-backcast-2025/backcast/weeks/<monday>/report/` (latest run, local only) and
+`workshop/reports/<date>_<slug>/<monday>/` (every named run, in git). Scored days only, local time.
 
 | Figure | Run | Content | CSV |
 |---|---|---|---|
