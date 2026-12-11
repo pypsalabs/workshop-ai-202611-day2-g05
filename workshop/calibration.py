@@ -231,7 +231,7 @@ WIND_CURVE = "data/backcast/wind_cf_curve.csv"
 WIND_CAPACITY = "data/backcast/wind_capacity_2025.csv"
 
 WIND_CURVE_TECHS = ("onwind",)  # onshore: measured curve; offshore: wake model (OFFSHORE_WAKES)
-OFFSHORE_WAKES = False
+OFFSHORE_WAKES = True
 
 WAKE_SPEED_DEFICIT = 0.06  # cluster-mean reduction of the wind speed below rated
 OFFSHORE_TECHNICAL_AVAILABILITY = 0.95  # typical offshore turbine availability (assumption)
