@@ -190,6 +190,150 @@ def add_nordic_boundary(n: pypsa.Network) -> None:
             )
 
 
+# --- German wind: capacity, location and availability ----------------------
+#
+# 1. Capacity: German onshore and offshore p_nom set to the installed capacity
+#    of the week's month (Energy-Charts /installed_power, 2025).
+# 2. Offshore location: PyPSA-Eur spreads the national total by near-shore
+#    potential, which put about half of it at Baltic nodes. Real split at the
+#    end of 2024 (Deutsche WindGuard, Status des Offshore-Windenergieausbaus
+#    2024): Baltic 1,831 MW, all connected in Mecklenburg-Vorpommern; North Sea
+#    7,391 MW, of it about 5.3 GW connected in Lower Saxony and 2.1 GW in
+#    Schleswig-Holstein. No Baltic farm came online in 2025 before September,
+#    so the Baltic stays at 1,831 MW and the rest is North Sea. Within a region
+#    the capacity keeps the model's distribution over nodes. Regions by the
+#    longitude of the node: < 9 Lower Saxony, 9 to 11 Schleswig-Holstein,
+#    >= 11 Mecklenburg-Vorpommern.
+# 3. Offshore wakes (apply_offshore_wakes): PyPSA-Eur cuts offshore output by
+#    a flat correction factor (0.8855) in every hour. Real wake losses depend
+#    on wind speed: large at moderate wind, where the turbines extract most of
+#    the momentum (thrust coefficient ~0.8) and power rises with the cube of
+#    the speed, and gone once the turbines in the wake are still above rated
+#    speed. Per generator and hour: undo the flat factor, read the free-stream
+#    wind speed off the turbine's power curve, reduce it by a cluster-mean
+#    velocity deficit (WAKE_SPEED_DEFICIT), read the power curve again, then
+#    apply technical availability and electrical losses. Hours at full output
+#    keep full output (wind speed above rated is not known from the profile).
+#    WAKE_SPEED_DEFICIT = 0.06 gives an energy-weighted wake loss of 12.6 % over
+#    the model's 2025 weather, in the range of the about 10 to 15 % reported
+#    for large existing offshore farms. Not fitted to measured output.
+# 4. Availability curve (optional, WIND_CURVE_TECHS): the hourly fleet capacity
+#    factor is mapped onto a curve fitted to measured 2025 output (quantile
+#    mapping, workshop/build_wind_curve.py): September and both training weeks
+#    are left out of the fit, and the curtailment of 2024 is added back to the
+#    measured output, so that the grid run can still curtail. Each generator's
+#    p_max_pu is scaled by the same hourly factor, so the spatial pattern stays.
+#    Measured output already contains wakes, so offshore takes either the wake
+#    model or the curve, never both.
+# Germany only: the measured series is German.
+
+WIND_CURVE = "data/backcast/wind_cf_curve.csv"
+WIND_CAPACITY = "data/backcast/wind_capacity_2025.csv"
+
+WIND_CURVE_TECHS = ("onwind",)  # onshore: measured curve; offshore: wake model (OFFSHORE_WAKES)
+OFFSHORE_WAKES = False
+
+WAKE_SPEED_DEFICIT = 0.06  # cluster-mean reduction of the wind speed below rated
+OFFSHORE_TECHNICAL_AVAILABILITY = 0.95  # typical offshore turbine availability (assumption)
+OFFSHORE_ELECTRICAL_EFFICIENCY = 0.98  # array and export cable losses (assumption)
+
+OFFSHORE_BALTIC_MW = 1831.0
+OFFSHORE_NORTH_SEA_SPLIT = {"Lower Saxony": 5.3, "Schleswig-Holstein": 2.1}
+
+
+def wind_generators(n: pypsa.Network, tech: str) -> pd.Index:
+    """German onshore ("onwind") or offshore ("offwind") wind generators."""
+    g = n.generators
+    de = g.bus.map(n.buses.country) == "DE"
+    carrier = g.carrier == "onwind" if tech == "onwind" else g.carrier.str.startswith("offwind")
+    return g.index[de & carrier]
+
+
+def fleet_cf(n: pypsa.Network, gens: pd.Index) -> pd.Series:
+    """Hourly capacity factor of a group of generators, weighted by p_nom."""
+    p_nom = n.generators.loc[gens, "p_nom"]
+    return n.get_switchable_as_dense("Generator", "p_max_pu")[gens].mul(p_nom).sum(axis=1) / p_nom.sum()
+
+
+def _offshore_region(lon: float) -> str:
+    if lon >= 11.0:
+        return "Baltic"
+    return "Lower Saxony" if lon < 9.0 else "Schleswig-Holstein"
+
+
+def relocate_offshore(n: pypsa.Network, total_mw: float | None = None) -> None:
+    """Distribute German offshore capacity over the coasts as in reality."""
+    gens = wind_generators(n, "offwind")
+    p_nom = n.generators.loc[gens, "p_nom"]
+    total = p_nom.sum() if total_mw is None else total_mw
+    north_sea = total - OFFSHORE_BALTIC_MW
+    split = sum(OFFSHORE_NORTH_SEA_SPLIT.values())
+    target = {"Baltic": OFFSHORE_BALTIC_MW,
+              **{r: north_sea * s / split for r, s in OFFSHORE_NORTH_SEA_SPLIT.items()}}
+    region = n.generators.loc[gens, "bus"].map(n.buses.x).map(_offshore_region)
+    for r, mw in target.items():
+        in_r = region.index[region == r]
+        if p_nom[in_r].sum() > 0:
+            n.generators.loc[in_r, "p_nom"] = p_nom[in_r] * mw / p_nom[in_r].sum()
+
+
+def waked_capacity_factor(cf_free: np.ndarray, speed: np.ndarray, power: np.ndarray,
+                          deficit: float) -> np.ndarray:
+    """Capacity factor behind the wake, from the free-stream capacity factor (power curve in p.u.)."""
+    rising = (speed >= speed[power > 0].min() - 1e-9) & (speed <= speed[power >= 1].min())
+    v, p = speed[rising], power[rising]
+    v, keep = np.unique(v, return_index=True)  # np.interp needs increasing x
+    p = np.maximum.accumulate(p[keep])
+    u_free = np.interp(cf_free, p, v)
+    waked = np.interp(u_free * (1 - deficit), v, p, left=0.0)
+    return np.where(cf_free >= 0.999, cf_free, waked)
+
+
+def apply_offshore_wakes(n: pypsa.Network, config: dict) -> None:
+    """Replace the flat offshore correction factor by wind-speed-dependent wakes and explicit losses."""
+    import atlite
+
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
+    for carrier in ("offwind-ac", "offwind-dc", "offwind-float"):
+        gens = wind_generators(n, "offwind")
+        gens = gens[n.generators.loc[gens, "carrier"] == carrier]
+        if gens.empty:
+            continue
+        settings = config["renewable"][carrier]
+        turbine = atlite.resource.get_windturbineconfig(settings["resource"]["turbine"])
+        speed, power = np.asarray(turbine["V"], float), np.asarray(turbine["POW"], float) / turbine["P"]
+        cf_free = (p_max_pu[gens] / settings.get("correction_factor", 1.0)).clip(upper=1.0)
+        waked = waked_capacity_factor(cf_free.to_numpy(), speed, power, WAKE_SPEED_DEFICIT)
+        losses = OFFSHORE_TECHNICAL_AVAILABILITY * OFFSHORE_ELECTRICAL_EFFICIENCY
+        n.generators_t.p_max_pu[gens] = pd.DataFrame(waked * losses, index=n.snapshots, columns=gens)
+
+
+def apply_wind_correction(n: pypsa.Network, config: dict) -> None:
+    """Installed capacity of the month, real offshore location, offshore wakes, measured availability curve."""
+    capacity = pd.read_csv(Path(WIND_CAPACITY), index_col="month")
+    month = pd.Series(n.snapshots.month).mode()[0]  # the week's month (lead-in days may reach back)
+
+    on = wind_generators(n, "onwind")
+    n.generators.loc[on, "p_nom"] *= capacity.at[month, "onwind"] / n.generators.loc[on, "p_nom"].sum()
+    relocate_offshore(n, total_mw=capacity.at[month, "offwind"])
+
+    if OFFSHORE_WAKES:
+        if "offwind" in WIND_CURVE_TECHS:
+            raise ValueError("Offshore wakes and the measured curve both contain wakes; use one.")
+        apply_offshore_wakes(n, config)
+
+    if not WIND_CURVE_TECHS:
+        return
+    curve = pd.read_csv(Path(WIND_CURVE))
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
+    for tech in WIND_CURVE_TECHS:
+        gens = wind_generators(n, tech)
+        cf = fleet_cf(n, gens)
+        target = np.interp(cf, curve[f"{tech}_model"], curve[f"{tech}_measured"])
+        factor = pd.Series(np.where(cf > 1e-3, target / cf.clip(lower=1e-3), 1.0), index=n.snapshots)
+        n.generators_t.p_max_pu[gens] = p_max_pu[gens].mul(factor, axis=0).clip(upper=1.0)
+
+
 def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     """
     Adjust the network before it is solved.
@@ -206,6 +350,7 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     """
     apply_thermal_unavailability(n)
     add_nordic_boundary(n)
+    apply_wind_correction(n, config)
 
     # Examples (remove the comment sign to try one):
     #

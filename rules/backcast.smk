@@ -66,6 +66,9 @@ rule solve_week:
         custom_extra_functionality=input_custom_extra_functionality,
         # read by workshop/calibration.py (Nordic boundary prices); listed so changes rerun the solves
         nordic_prices="data/backcast/nordic_prices_2024.csv",
+        # read by workshop/calibration.py (wind capacity and onshore availability curve)
+        wind_curve="data/backcast/wind_cf_curve.csv",
+        wind_capacity="data/backcast/wind_capacity_2025.csv",
     output:
         network=BACKCAST_DIR + "weeks/{week}/solved_{variant}.nc",
     log:
