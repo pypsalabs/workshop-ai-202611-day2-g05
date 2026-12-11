@@ -11,7 +11,8 @@ Market run (Germany and Luxembourg one price zone):
     market_exchange.png     net exports of DE-LU per neighbour            vs. Energy-Charts cbet
     market_generation.png   generation in Germany by technology, load     vs. Energy-Charts public_power
     market_res_map.png      wind and solar energy per node (DE totals vs. Energy-Charts public_power)
-    market_merit_order.png  German supply curve, average availability of the week
+    market_merit_order.png  German supply curve, average availability of the week; hourly price over
+                            residual load (empirical merit order)            vs. Energy-Charts / SMARD
 Grid run (all line limits):
     grid_curtailment.png    grid-caused curtailment by technology, daily, per node  vs. netztransparenz.de
     grid_line_loading.png   loading of lines and DC links in and around Germany
@@ -467,10 +468,31 @@ def merit_order(n, sns):
     return df
 
 
+VRE_GROUPS = ["Offshore wind", "Onshore wind", "Solar"]
+
+
+def residual_load(gen, load):
+    """Load minus wind and solar generation, MW (same definition for model and Energy-Charts data)."""
+    return load - gen.reindex(columns=VRE_GROUPS).fillna(0).sum(axis=1)
+
+
+def empirical_merit_order(w):
+    """Hourly price over residual load in Germany: model and, where available, observed."""
+    df = pd.DataFrame({"residual_load_model_mw": residual_load(w["gen"], w["load"]),
+                       "price_model": w["pred"].price_model.reindex(w["sns"])})
+    if w["obs_gen"] is not None and "price_observed" in w["pred"]:
+        df["residual_load_observed_mw"] = residual_load(*w["obs_gen"])
+        df["price_observed"] = w["pred"].price_observed.reindex(w["sns"])
+    df.index.name = "snapshot"
+    return df
+
+
 def plot_merit_order(fn):
-    fig, axs = plt.subplots(len(W), 1, figsize=(8.2, 3.9 * len(W)))
-    csv = {}
-    for ax, (week, w) in zip(np.atleast_1d(axs), W.items()):
+    fig = plt.figure(figsize=(13.0, 4.1 * len(W)))
+    gs = fig.add_gridspec(len(W), 2, width_ratios=[1.7, 1])
+    csv, csv_emp = {}, {}
+    for i, (week, w) in enumerate(W.items()):
+        ax = fig.add_subplot(gs[i, 0])
         mo, load, pred, n = merit_order(w["market"], w["sns"]), w["load"], w["pred"], w["market"]
         x0 = (mo.cum_gw_end - mo.available_mw / 1e3).values
         ax.bar(x0, mo.marginal_cost.clip(lower=2.5), width=mo.available_mw.values / 1e3, align="edge",
@@ -494,12 +516,37 @@ def plot_merit_order(fn):
         groups = [g for g in st.GROUPS if g in set(mo.group)]
         st.legend_squares(ax, [(st.GROUPS[g], g) for g in groups], loc="upper left", fontsize=7)
         csv[week] = mo
+
+        # empirical merit order: hourly price over residual load, model and observed
+        emp = empirical_merit_order(w)
+        ax2 = fig.add_subplot(gs[i, 1])
+        disp = mo[~mo.group.isin(VRE_GROUPS)]
+        ax2.step(np.r_[0, disp.available_mw.cumsum().values / 1e3], np.r_[disp.marginal_cost.values[:1],
+                 disp.marginal_cost.values], where="pre", color=st.NEUTRAL, lw=1.2, zorder=1)
+        ax2.annotate("model supply curve\nwithout wind and solar", (disp.available_mw.sum() / 1e3, disp.marginal_cost.iloc[-1]),
+                     xytext=(-4, -2), textcoords="offset points", ha="right", va="top", fontsize=7, color=st.TEXT)
+        series = [("model", MODEL, "residual_load_model_mw", "price_model")]
+        if "price_observed" in emp:
+            series.insert(0, ("observed", OBSERVED, "residual_load_observed_mw", "price_observed"))
+        for name, c, xcol, ycol in series:
+            ax2.scatter(emp[xcol] / 1e3, emp[ycol], s=7, color=c, alpha=0.55, linewidths=0, zorder=3)
+        st.legend_squares(ax2, [(c, name) for name, c, _, _ in series], loc="upper left", fontsize=7)
+        lo = min(emp[c].min() for c in emp if c.startswith("residual")) / 1e3
+        ax2.set_xlim(min(0, lo * 1.05), max(emp[c].max() for c in emp if c.startswith("residual")) / 1e3 * 1.1)
+        ax2.set_ylim(min(-10, min(emp[c].min() for c in emp if c.startswith("price")) - 5),
+                     max(200, max(emp[c].max() for c in emp if c.startswith("price")) + 10))
+        ax2.set_xlabel("Residual load in Germany (load − wind − solar), GW", fontsize=8)
+        ax2.set_title("Price over residual load, hourly, EUR/MWh", loc="left")
+        csv_emp[week] = emp
     su = n.storage_units[bus_country(n, "StorageUnit") == "DE"].groupby("carrier").p_nom.sum() / 1e3
-    ax.annotate("Not in the curve: storage and reservoirs (" + ", ".join(f"{k} {v:.1f} GW" for k, v in su.items())
-                + "), imports. Wind and solar at weekly mean availability. No observed merit order.",
-                (0, -0.28), xycoords="axes fraction", fontsize=7, color=st.FAINT)
+    fig.supxlabel("Left: not in the curve: storage and reservoirs (" + ", ".join(f"{k} {v:.1f} GW" for k, v in su.items())
+                  + "), imports; wind and solar at weekly mean availability. No observed supply curve is published "
+                  "free of charge (EPEX aggregated bid curves are paid). Right: empirical merit order; imports, "
+                  "exports and storage shift the points away from the curve.\nObserved data: " + SRC_PRICE + "; "
+                  + SRC_GEN + ".", x=0.01, ha="left", fontsize=6.5, color=st.TICK, wrap=True)
     write_csv(csv, fn.with_suffix(".csv"))
-    save(fig, fn, "Merit order of German plants (market run)", [SRC_PRICE + " (mean price only)"])
+    write_csv(csv_emp, fn.with_name("market_merit_order_hourly.csv"))
+    save(fig, fn, "Merit order in Germany: model supply curve and observed price over residual load (market run)")
 
 
 # --------------------------------------------------------------------------- grid

@@ -230,8 +230,13 @@ NO und SE zusammengefasst.</p>
 <div class="row"><div id="exch_hour" class="chart wide"></div></div>
 
 <h2>Merit Order Deutschland (Marktlauf, mittlere Verfügbarkeit der Woche)</h2>
-<p class="note">Keine beobachtete Entsprechung. Gestrichelt: mittlere Last der Woche.</p>
+<p class="note">Eine beobachtete Angebotskurve ist nicht frei verfügbar (die aggregierten Gebotskurven der EPEX Spot
+sind kostenpflichtig). Gestrichelt: mittlere Last der Woche.</p>
 <div class="row"><div id="merit" class="chart wide"></div></div>
+<p class="note">Empirische Merit Order: stündlicher Day-Ahead-Preis über der Residuallast in Deutschland (Last − Wind −
+Solar), beobachtet (Energy-Charts / SMARD) und je Lauf (Marktlauf, Erzeugung nach Abregelung). Importe, Exporte und
+Speicher verschieben die Punkte gegenüber einer reinen Angebotskurve.</p>
+<div class="row"><div id="merit_emp" class="chart wide"></div></div>
 
 <h2>Leitungsauslastung (Netzlauf)</h2>
 <p class="note">Anteil der Stunden an der nutzbaren Grenze (s_nom × s_max_pu), die 15 Leitungen mit dem höchsten Wert
@@ -428,6 +433,25 @@ function merit() {
     {hovermode:"closest", shapes, height:420, yaxis:{range:[-5, 250], showgrid:true, gridcolor:"#dcdcdc", ticks:"", tickfont:{color:"#666666"}}}), CFG);
 }
 
+function residual(g) {
+  if (!g || !g.load) return null;
+  return g.load.map((l,i) => l === null ? null : (l - ["Offshore wind","Onshore wind","Solar"]
+    .reduce((s,k) => s + ((g[k]||[])[i]||0), 0)) / 1e3);
+}
+function meritEmp() {
+  const o = O(), tr = [];
+  const pts = (x, y, name, color, size) => ({x, y, name, type:"scatter", mode:"markers", text:o.time,
+    marker:{color, size, opacity:0.6, line:{width:0}},
+    hovertemplate:`${name}: %{y:.1f} EUR/MWh bei %{x:.1f} GW Residuallast<br>%{text}<extra></extra>`});
+  if (on.obs && o.price && o.gen) tr.push(pts(residual(o.gen), o.price, "Beobachtet", D.observedColor, 6));
+  runs().forEach(r => { const w = r.weeks[week];
+    if (w.gen && w.price) tr.push(pts(residual(w.gen), w.price, r.label, r.color, 5)); });
+  Plotly.react("merit_emp", tr, layout(`Preis über Residuallast, stündlich, ${weekName(week)}, EUR/MWh über GW`,
+    {hovermode:"closest", height:420, showlegend:true, legend:{orientation:"h", y:-0.15},
+     xaxis:{showline:true, linecolor:"#222222", linewidth:0.9, ticks:"", tickfont:{color:"#444444"}, showgrid:false,
+            zeroline:true, zerolinecolor:"#dcdcdc", title:{text:"Residuallast (Last − Wind − Solar), GW", font:{size:11, color:"#333333"}}}}), CFG);
+}
+
 function lines() {
   const rs = runs().filter(r => r.weeks[week].lines);
   const names = new Set(); rs.forEach(r => Object.keys(r.weeks[week].lines).forEach(n => names.add(n)));
@@ -442,7 +466,7 @@ function lines() {
     xaxis:{showgrid:true, gridcolor:"#dcdcdc", ticks:"", showline:true, linecolor:"#222222"}}), CFG);
 }
 
-function render() { scores(); price(); curtailment(); generation(); exchange(); merit(); lines(); }
+function render() { scores(); price(); curtailment(); generation(); exchange(); merit(); meritEmp(); lines(); }
 controls(); render();
 </script></body></html>
 """
