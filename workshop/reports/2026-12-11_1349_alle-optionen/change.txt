@@ -1,0 +1,3 @@
+Unit commitment (linearised, still an LP) on top of the run "must-run", all other options as there
+Start-up + shut-down cost per MW: wear + start-up fuel x (fuel + CO2 price of the day); DIW DP 1540, Tab. 2
+Minimum load from the same table; blocks >= 100 MW; no min up/down times, no ramps
