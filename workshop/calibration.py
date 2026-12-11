@@ -92,10 +92,19 @@ def apply_thermal_unavailability(n: pypsa.Network) -> None:
 #
 # Per calendar month: the mean German output of each technology in the
 # cheapest 5 % of hours of that month in 2024 (data/backcast/mustrun_2024.csv,
-# made by workshop/build_mustrun.py from Energy-Charts). Applied as a lower
-# bound p >= p_min_pu(t) * p_nom, with p_min_pu(t) = must-run GW / German
-# p_nom of the technology, the same share for every block, in both variants.
-# Never above the block's p_max_pu (outages).
+# made by workshop/build_mustrun.py from Energy-Charts). Shared over the German
+# blocks of the technology in proportion to p_nom, in both variants, never
+# above a block's available capacity (outages).
+#
+# Each block is split in two generators at the same bus, with the same carrier
+# and costs: "<block> must-run", which produces exactly its share of the
+# must-run in every hour (p_min_pu = p_max_pu), and the block itself with the
+# remaining available capacity, free between zero and that. Without unit
+# commitment this is the same as a lower bound on the whole block. With unit
+# commitment (switched on below) only the flexible rest is committable, so
+# its minimum load, start-up costs and shut-downs apply to that part and the
+# must-run cannot be switched off. Reports group by carrier, so the two parts
+# count as one technology.
 #
 # Only 2024 data, so the rule holds for any week of 2025 and uses no observed
 # outcome of 2025. Fixed GW, not shares of the 2024 fleet: what stays online
@@ -141,26 +150,70 @@ def cap_biomass(n: pypsa.Network) -> None:
     n.generators_t.p_max_pu = pd.concat([old, p_max_pu], axis=1)
 
 
+MUSTRUN_SUFFIX = " must-run"
+
+
+def mustrun_parts(n: pypsa.Network) -> pd.Index:
+    """Generators that are the fixed must-run part of a block (see apply_mustrun)."""
+    return n.generators.index[n.generators.index.str.endswith(MUSTRUN_SUFFIX)]
+
+
+def _set_varying(n: pypsa.Network, attr: str, df: pd.DataFrame) -> None:
+    """Write time series of an attribute for some generators in one go."""
+    old = n.generators_t[attr].drop(columns=df.columns, errors="ignore")
+    n.generators_t[attr] = pd.concat([old, df], axis=1)
+
+
 def apply_mustrun(n: pypsa.Network) -> None:
-    """Lower bound on German thermal and biomass output from the monthly must-run of 2024."""
+    """Split German thermal and biomass blocks into a fixed must-run part and a flexible rest."""
     table = pd.read_csv(Path(MUSTRUN_TABLE), index_col="month")
     local = n.snapshots.tz_localize("UTC").tz_convert("Europe/Berlin")
     de = n.generators.bus.map(n.buses.country) == "DE"
     if BIOMASS_CAP:
         cap_biomass(n)  # first, so the must-run below stays under the cap
-    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
-    bounds = []
+
+    available = n.get_switchable_as_dense("Generator", "p_max_pu") * n.generators.p_nom  # MW
+    mustrun = []  # MW per block and hour
     for column, carrier in MUSTRUN_CARRIERS.items():
-        gens = n.generators.index[de & (n.generators.carrier == carrier)]
-        p_nom = n.generators.loc[gens, "p_nom"].sum()
-        if p_nom <= 0:
+        gens = n.generators.index[de & (n.generators.carrier == carrier) & (n.generators.p_nom > 0)]
+        gens = gens.difference(mustrun_parts(n))
+        if gens.empty:
             continue
-        share = pd.Series(table.loc[local.month, column].to_numpy() * 1e3 / p_nom, index=n.snapshots)
-        bounds.append(p_max_pu[gens].clip(upper=share, axis=0))
-    if bounds:
-        bounds = pd.concat(bounds, axis=1)
-        old = n.generators_t.p_min_pu.drop(columns=bounds.columns, errors="ignore")
-        n.generators_t.p_min_pu = pd.concat([old, bounds], axis=1)
+        p_nom = n.generators.loc[gens, "p_nom"]
+        total = pd.Series(table.loc[local.month, column].to_numpy() * 1e3, index=n.snapshots)
+        share = pd.DataFrame(np.outer(total, p_nom / p_nom.sum()), index=n.snapshots, columns=gens)
+        mustrun.append(share.clip(upper=available[gens]))
+    if not mustrun:
+        return
+    mustrun = pd.concat(mustrun, axis=1)
+    peak = mustrun.max()
+    mustrun, peak = mustrun.loc[:, peak > 0], peak[peak > 0]
+    gens = mustrun.columns
+    parts = gens + MUSTRUN_SUFFIX
+
+    # fixed part: copy of the block with p_nom = its peak must-run in the window
+    defaults = n.components["Generator"].defaults
+    inputs = [a for a in defaults.index[defaults.status.str.startswith("Input")] if a in n.generators]
+    static = n.generators.loc[gens, inputs].drop(columns=["name"], errors="ignore")
+    static["p_nom"] = peak.to_numpy()
+    static["p_min_pu"] = 0.0
+    static["p_max_pu"] = 1.0
+    n.add("Generator", parts, **{a: static[a].to_numpy() for a in static.columns})
+    for attr in ("marginal_cost", "efficiency", "marginal_cost_quadratic"):  # same costs over time
+        cols = gens.intersection(n.generators_t[attr].columns)
+        if len(cols):
+            _set_varying(n, attr, n.generators_t[attr][cols].rename(columns=lambda g: g + MUSTRUN_SUFFIX))
+    fixed = (mustrun / peak).rename(columns=lambda g: g + MUSTRUN_SUFFIX)
+    _set_varying(n, "p_min_pu", fixed)
+    _set_varying(n, "p_max_pu", fixed)
+
+    # flexible rest: what is left of the available capacity, free down to zero
+    rest_nom = n.generators.loc[gens, "p_nom"] - peak
+    rest = (available[gens] - mustrun).div(rest_nom.where(rest_nom > 0), axis=1).fillna(0.0)
+    n.generators.loc[gens, "p_nom"] = rest_nom.clip(lower=0.0)
+    n.generators.loc[gens, "p_min_pu"] = 0.0
+    _set_varying(n, "p_max_pu", rest.clip(lower=0.0, upper=1.0))
+    _set_varying(n, "p_min_pu", pd.DataFrame(0.0, index=n.snapshots, columns=gens))
 
 
 # --- Nordic boundary nodes (Norway and Sweden) ------------------------------
@@ -805,9 +858,10 @@ def apply_res_bids(n: pypsa.Network) -> None:
 # minimum. Blocks start the window as if they had been up long enough, so no
 # status is forced; the lead-in days absorb the start.
 #
-# All modelled countries, both variants. Biomass, waste, hydro and must-run
-# of combined heat and power plants are not covered. Nothing is fitted to the
-# observed training weeks.
+# All modelled countries, both variants. Biomass, waste and hydro are not
+# covered. The fixed must-run parts of German blocks (apply_mustrun) are left
+# out: they run in every hour; only the flexible rest of a block is
+# committable. Nothing is fitted to the observed training weeks.
 
 UC_COUNTRIES = UNAVAILABILITY_COUNTRIES
 
@@ -852,7 +906,7 @@ def apply_unit_commitment(n: pypsa.Network) -> None:
     country = n.generators.bus.map(n.buses.country)
     gens = n.generators.index[
         n.generators.carrier.isin(list(UC_DIW)) & country.isin(UC_COUNTRIES) & (n.generators.p_nom > 0)
-    ]
+    ].difference(mustrun_parts(n))  # the must-run parts stay on
     if gens.empty:
         return
     g = n.generators.loc[gens]
