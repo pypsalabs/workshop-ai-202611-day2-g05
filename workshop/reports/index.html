@@ -70,6 +70,10 @@ NO und SE zusammengefasst.</p>
 <p class="note">Eine beobachtete Angebotskurve ist nicht frei verfügbar (die aggregierten Gebotskurven der EPEX Spot
 sind kostenpflichtig). Gestrichelt: mittlere Last der Woche.</p>
 <div class="row"><div id="merit" class="chart wide"></div></div>
+<p class="note">Angebotskurve je gewähltem Lauf nach Technologie, wie im PNG des Laufs: verfügbare Leistung bei mittlerer
+Verfügbarkeit der Woche, Grenzkosten. Gestrichelt: minimale, mittlere und maximale Last im Modell; Linie: mittlerer
+Preis des Laufs, gepunktet: mittlerer beobachteter Preis.</p>
+<div id="merit_runs"></div>
 <p class="note">Empirische Merit Order: stündlicher Day-Ahead-Preis über der Residuallast in Deutschland (Last − Wind −
 Solar), beobachtet (Energy-Charts / SMARD) und je Lauf (Marktlauf, Erzeugung nach Abregelung). Importe, Exporte und
 Speicher verschieben die Punkte gegenüber einer reinen Angebotskurve.</p>
@@ -270,6 +274,46 @@ function merit() {
     {hovermode:"closest", shapes, height:420, yaxis:{range:[-5, 250], showgrid:true, gridcolor:"#dcdcdc", ticks:"", tickfont:{color:"#666666"}}}), CFG);
 }
 
+function meritRuns() {
+  const box = document.getElementById("merit_runs"), o = O();
+  [...box.children].forEach(c => { Plotly.purge(c); c.remove(); });
+  runs().filter(r => r.weeks[week].merit).forEach(r => {
+    const w = r.weeks[week], m = w.merit, div = document.createElement("div");
+    div.className = "chart wide"; box.appendChild(div);
+    const seg = {};
+    for (let i = 0; i < m.x.length - 1; i++) {
+      const g = m.group[i], wd = m.x[i+1] - m.x[i];
+      if (!(wd > 0)) continue;
+      (seg[g] = seg[g] || {x:[], y:[], w:[], c:[]});
+      seg[g].x.push(m.x[i] + wd/2); seg[g].w.push(wd); seg[g].y.push(Math.max(m.y[i], 2.5)); seg[g].c.push(m.y[i]);
+    }
+    const tr = Object.keys(GROUPS).filter(g => seg[g]).map(g => ({type:"bar", name:g, x:seg[g].x, y:seg[g].y,
+      width:seg[g].w, customdata:seg[g].w.map((v,i) => [v*1e3, seg[g].c[i]]), marker:{color:GROUPS[g], line:{width:0}},
+      hovertemplate:`${g}: %{customdata[0]:,.0f} MW, %{customdata[1]:.1f} EUR/MWh, kumuliert bis %{x:.1f} GW<extra></extra>`}));
+    const shapes = [], ann = [];
+    if (w.gen && w.gen.load) {
+      const l = w.gen.load.filter(v => v !== null);
+      [["min", Math.min(...l)], ["Mittel", sum(l)/l.length], ["max", Math.max(...l)]].forEach(([k, v]) => {
+        shapes.push({type:"line", x0:v/1e3, x1:v/1e3, yref:"paper", y0:0, y1:1, line:{color:"#222222", width:1, dash:"dash"}});
+        ann.push({x:v/1e3, y:1, yref:"paper", text:`Last ${k}<br>${fmt(v/1e3, 0)} GW`, showarrow:false, xanchor:"left",
+                  yanchor:"top", align:"left", font:{size:10.5, color:"#222222"}});
+      });
+    }
+    const hline = (y, color, dash, text, xa) => { if (y === undefined || y === null) return;
+      shapes.push({type:"line", xref:"paper", x0:0, x1:1, y0:y, y1:y, line:{color, width:1.2, dash}});
+      ann.push({xref:"paper", x:xa, y, text, showarrow:false, yanchor:"bottom", font:{size:10.5, color:"#222222"}}); };
+    hline(w.price_stats.mean, r.color, "solid", `mittlerer Preis Modell ${fmt(w.price_stats.mean, 0)}`, 0.85);
+    if (on.obs) hline(o.price_mean, D.observedColor, "dot", `mittlerer Preis beobachtet ${fmt(o.price_mean, 0)}`, 0.6);
+    Plotly.newPlot(div, tr, layout(`${r.label}: Angebotskurve Deutschland, ${weekName(week)}, EUR/MWh über GW`,
+      {barmode:"overlay", bargap:0, hovermode:"closest", showlegend:true, legend:{orientation:"h", y:-0.18},
+       height:420, shapes, annotations:ann,
+       yaxis:{range:[0, 200], showgrid:true, gridcolor:"#dcdcdc", ticks:"", tickfont:{color:"#666666"}},
+       xaxis:{range:[0, m.x[m.x.length-1]*1.02], showline:true, linecolor:"#222222", linewidth:0.9, ticks:"",
+              tickfont:{color:"#444444"}, title:{text:"Kumulierte verfügbare Leistung in Deutschland, GW",
+              font:{size:11, color:"#333333"}}}}), CFG);
+  });
+}
+
 function residual(g) {
   if (!g || !g.load) return null;
   return g.load.map((l,i) => l === null ? null : (l - ["Offshore wind","Onshore wind","Solar"]
@@ -303,6 +347,6 @@ function lines() {
     xaxis:{showgrid:true, gridcolor:"#dcdcdc", ticks:"", showline:true, linecolor:"#222222"}}), CFG);
 }
 
-function render() { scores(); price(); curtailment(); generation(); exchange(); merit(); meritEmp(); lines(); }
+function render() { scores(); price(); curtailment(); generation(); exchange(); merit(); meritRuns(); meritEmp(); lines(); }
 controls(); render();
 </script></body></html>
