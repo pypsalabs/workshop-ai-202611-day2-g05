@@ -59,9 +59,14 @@ model_paths=(workshop/calibration.py config rules scripts data/custom_extra_func
     echo
     echo "## Scores"
     echo
-    echo '```'
-    column -s, -t < "${out}/metrics_summary.csv" | cut -c1-200
-    echo '```'
+    pixi run -q python -c "
+import pandas as pd
+m = pd.read_csv('${out}/metrics_summary.csv').set_index('week')
+cols = {'price_mae': 'Preis MAE EUR/MWh', 'price_bias': 'Preis Bias', 'price_model_mean': 'Preis Modell',
+        'price_observed_mean': 'Preis real', 'curtailment_daily_mae_gwh': 'Abregelung MAE GWh/Tag',
+        'curtailment_model_gwh': 'Abregelung Modell GWh', 'curtailment_observed_gwh': 'Abregelung real GWh'}
+print(m[[c for c in cols if c in m]].rename(columns=cols).round(1).T.to_markdown())
+"
 } > "${out}/RUN.md"
 git diff HEAD -- "${model_paths[@]}" > "${out}/model.diff"
 [ -s "${out}/model.diff" ] || rm "${out}/model.diff"

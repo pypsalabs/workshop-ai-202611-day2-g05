@@ -8,8 +8,12 @@
 
 ## Scores
 
-```
-run       week        price_model_mean  curtailment_model_gwh  curtailment_grid_run_gwh  curtailment_market_run_gwh  negative_price_hours_model  load_shedding_grid_mwh  load_shedding_market_mwh  price
-original  2025-01-06  93.591            237.278                237.278                   0.0                         0                           604.791                 604.791                   22.23
-original  2025-06-23  59.304            735.946                767.966                   32.02                       0                           0.0                     0.0                       18.73
-```
+|                        |   2025-01-06 |   2025-06-23 |
+|:-----------------------|-------------:|-------------:|
+| Preis MAE EUR/MWh      |         22.2 |         18.7 |
+| Preis Bias             |          3   |         -4.3 |
+| Preis Modell           |         93.6 |         59.3 |
+| Preis real             |         90.6 |         63.6 |
+| Abregelung MAE GWh/Tag |         20.4 |         72.5 |
+| Abregelung Modell GWh  |        237.3 |        735.9 |
+| Abregelung real GWh    |        321.9 |        230.1 |
