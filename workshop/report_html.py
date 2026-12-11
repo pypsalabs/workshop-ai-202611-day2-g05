@@ -246,6 +246,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   th { color:var(--label); font-weight:600; border-bottom:1px solid var(--ink); }
   td:first-child, th:first-child { text-align:left; }
   td.best { font-weight:700; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:4px 24px; margin-top:14px; }
   .map { flex:1 1 420px; max-width:560px; min-width:380px; }
   .mgtab { flex:1 1 380px; align-self:center; }
   td.slack { color:#D55E00; font-weight:600; text-align:left; }
@@ -265,6 +266,9 @@ in solve_week.py) im Markt- oder Netzlauf gebraucht wurde; „nein“ heißt, di
 Änderung im Modell: erster Satz der Zusammenfassung in CHANGES.md des Laufs, ganzer Absatz beim Überfahren.
 Fett: bester der gewählten Läufe.</p>
 <div id="scores"></div>
+<p class="note" style="margin-top:14px">Dieselben Kennzahlen als Balken, ein Balken je gewähltem Lauf in seiner Farbe
+(Name beim Überfahren), schwarz: beobachtet, wo es einen beobachteten Wert gibt. Wert fett: bester der gewählten Läufe.</p>
+<div id="score_bars" class="kpis"></div>
 
 <h2>Day-ahead-Preis DE-LU (Marktlauf)</h2>
 <div class="row"><div id="price" class="chart wide"></div><div id="price_mean" class="chart narrow"></div></div>
@@ -423,6 +427,28 @@ function scores() {
       `<td class="commit" title="${(r.change||"").replace(/"/g,"&quot;")}">${first(r.change||"")}</td><td class="commit">${r.commit}</td></tr>`;
   });
   document.getElementById("scores").innerHTML = h + "</table>";
+
+  // the same metrics as small bar charts, one per metric
+  const box = document.getElementById("score_bars"); box.innerHTML = "";
+  const m0 = (D.runs.find(r => r.weeks[week]) || {weeks:{}}).weeks[week]?.metrics || {};
+  const obsVal = {price_model_mean: m0.price_observed_mean, curtailment_model_gwh: m0.curtailment_observed_gwh};
+  cols.forEach(([c, title, n, how], k) => {
+    const names = [], vals = [], colors = [], labels = [];
+    if (on.obs && obsVal[c] != null) { names.push("Beobachtet"); vals.push(obsVal[c]); colors.push(D.observedColor); labels.push(fmt(obsVal[c], n)); }
+    rs.forEach(r => { const v = val(r,c); names.push(r.label); vals.push(v); colors.push(r.color);
+      const b = c in best && v !== null && v !== undefined && (how==="abs" ? Math.abs(v) : v) === best[c];
+      labels.push(b ? `<b>${fmt(v, n)}</b>` : fmt(v, n)); });
+    const div = document.createElement("div"); div.id = `kpi_${k}`; box.appendChild(div);
+    const unit = c.startsWith("price_corr") || c.startsWith("curtailment_daily_corr") ? ""
+      : c.startsWith("curtailment") ? (c.includes("daily") ? ", GWh/Tag" : ", GWh") : c.startsWith("load") ? ", MWh" : ", EUR/MWh";
+    const hint = how === "min" ? " (kleiner ist besser)" : how === "max" ? " (größer ist besser)" : how === "abs" ? " (näher an 0 ist besser)" : "";
+    Plotly.react(div.id, [bar(names, vals, title, colors, {text:labels, textposition:"outside", cliponaxis:false,
+      textfont:{size:10, color:"#222222"}, hovertemplate:`%{x}: %{y:,.${n}f}<extra></extra>`})],
+      layout(`${title.replace(/ [GM]Wh.*$/, "")}${unit}`, {height:230, hovermode:"closest", margin:{l:46, r:8, t:34, b:22},
+        title:{text:`<b>${title.replace(/ [GM]Wh.*$/, "")}${unit}</b><span style="font-size:10px;color:#666666">${hint}</span>`,
+               x:0, xanchor:"left", font:{size:12.5}},
+        xaxis:{showline:true, linecolor:"#222222", linewidth:0.9, ticks:"", showticklabels:false, type:"category"}}), CFG);
+  });
 }
 
 function price() {
