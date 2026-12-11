@@ -39,4 +39,19 @@ config/backcast_fuel_prices_on_maxnetpos.yaml |  10 +
 
 ## Summary
 
-_To be written after looking at the figures._
+Run built on **Core-Netzposition (maxNetPos)** with config
+`config/backcast_fuel_prices_on_maxnetpos.yaml`: the must-run of `a71c802` and the
+unit commitment are **switched off** in this run (calibration_options), so only the
+fuel and CO2 prices changed.
+
+- Gas, hard coal and CO2 at the price of the day (TTF, API2, EEX EUA; known on D-2),
+  lignite at 3 EUR/MWh_th. Mean German marginal cost, January: CCGT 117 -> 131,
+  hard coal 89 -> 110, lignite 107 -> 92; June: CCGT 117 -> 112 (102 to 118 within
+  the week), hard coal 89 -> 104, lignite 107 -> 91. Lignite is now below hard coal.
+- Price MAE slightly better in both weeks (January -0.2, June -1.0 EUR/MWh).
+- January: model price rises by about 5 EUR/MWh with the dearer gas, bias +6 -> +11.
+  The fuel prices are market data; the overshoot points to something else being too
+  tight in January (e.g. wind, imports), not to the gas price.
+- June: gas fell during the week (front-month 40.5 -> 33), bias -7.9 -> -6.2.
+- Curtailment almost unchanged (it depends on the grid, not on the fuel order).
+- Still no negative-price hours (observed 32 in June).
