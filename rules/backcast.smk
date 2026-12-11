@@ -10,6 +10,7 @@
 #   composed_2025.nc --adjust_fleet--> backcast_2025.nc
 #     --solve_week--> weeks/{week}/solved_{grid,market}.nc
 #     --backcast_metrics--> weeks/{week}/{predictions,metrics}.csv, comparison.png
+#     --backcast_report--> weeks/{week}/report/ (evaluation figures and tables)
 #   test week --backcast_test--> workshop/submission/{test_week}.csv (handed in)
 #
 # What it is for and how to use it: workshop/BACKCAST.md
@@ -107,15 +108,43 @@ rule backcast_metrics:
         scripts("backcast/compute_metrics.py")
 
 
+rule backcast_report:
+    input:
+        grid=BACKCAST_DIR + "weeks/{week}/solved_grid.nc",
+        market=BACKCAST_DIR + "weeks/{week}/solved_market.nc",
+        predictions=BACKCAST_DIR + "weeks/{week}/predictions.csv",
+        observed=backcast_observed,
+        country_shapes=resources("country_shapes.geojson"),
+        onshore_regions=resources("onshore_regions.geojson"),
+        offshore_regions=resources("offshore_regions.geojson"),
+        script="scripts/backcast/report_week.py",
+    output:
+        directory=directory(BACKCAST_DIR + "weeks/{week}/report"),
+    log:
+        BACKCAST_DIR + "weeks/{week}/logs/report.log",
+    threads: 1
+    resources:
+        mem_mb=4000,
+    params:
+        lead_in_days=config_provider("backcast", "lead_in_days"),
+        timezone=config_provider("backcast", "timezone"),
+        price_zone=config_provider("backcast", "price_zone"),
+    message:
+        "Writing the evaluation figures of the week of {wildcards.week}"
+    script:
+        scripts("backcast/report_week.py")
+
+
 rule backcast_all:
     input:
-        expand(BACKCAST_DIR + "weeks/{week}/metrics.csv", week=BACKCAST["weeks"]),
+        metrics=expand(BACKCAST_DIR + "weeks/{week}/metrics.csv", week=BACKCAST["weeks"]),
+        reports=expand(BACKCAST_DIR + "weeks/{week}/report", week=BACKCAST["weeks"]),
     output:
         summary=BACKCAST_DIR + "metrics_summary.csv",
     run:
         import pandas as pd
 
-        pd.concat([pd.read_csv(fn) for fn in input]).to_csv(output.summary, index=False)
+        pd.concat([pd.read_csv(fn) for fn in input.metrics]).to_csv(output.summary, index=False)
 
 
 rule backcast_test:
