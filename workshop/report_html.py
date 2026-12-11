@@ -32,6 +32,39 @@ RUN_COLORS = ["#0072B2", "#D55E00", "#009E73", "#E69F00", "#CC79A7", "#56B4E9", 
               "#1B3F73", "#b8a200"]
 BASELINE = "#a8a8a8"
 NEIGHBOURS = ["AT", "BE", "CH", "CZ", "DK", "FR", "NL", "PL", "NO, SE"]
+NETWORK = ROOT / "resources/de-backcast-2025/networks/backcast_2025.nc"
+COUNTRY_SHAPES = ROOT / "resources/de-backcast-2025/country_shapes.geojson"
+# Nordic boundary nodes that workshop/calibration.py adds (not in the prebuilt network)
+NORDIC = {"NO2": (7.3, 58.4), "SE3": (12.0, 57.7), "SE4": (13.3, 55.8)}
+
+
+def geo():
+    """Bus coordinates and simplified country outlines for the maps."""
+    import geopandas as gpd
+    import xarray as xr
+
+    with xr.open_dataset(NETWORK) as ds:
+        buses = {str(b): [round(float(x), 3), round(float(y), 3)]
+                 for b, x, y in zip(ds.buses_i.values, ds.buses_x.values, ds.buses_y.values)}
+    buses.update({k: list(v) for k, v in NORDIC.items()})
+    outline = {}
+    for _, r in gpd.read_file(COUNTRY_SHAPES).iterrows():
+        g = r.geometry.simplify(0.01)
+        xs, ys = [], []
+        for poly in getattr(g, "geoms", [g]):
+            x, y = poly.exterior.xy
+            xs += [round(v, 3) for v in x] + [None]
+            ys += [round(v, 3) for v in y] + [None]
+        outline[r["name"]] = [xs, ys]
+    return {"buses": buses, "outline": outline}
+
+
+def cmap(name, k=10):
+    import matplotlib
+
+    from matplotlib.colors import to_hex
+    cm = matplotlib.colormaps[name]
+    return [to_hex(cm(i / (k - 1))) for i in range(k)]
 
 
 def local(s):
@@ -84,7 +117,7 @@ def run_data(run):
     obs = {}
     tabs = {k: read(run, f"{k}.csv") for k in
             ["market_price", "grid_curtailment_hourly", "market_generation", "market_exchange",
-             "market_merit_order", "grid_line_loading"]}
+             "market_merit_order", "grid_line_loading", "grid_curtailment_per_node"]}
     if tabs["market_price"] is None:
         return None, None
     tabs = {k: by_week(v) if v is not None else {} for k, v in tabs.items()}
@@ -136,8 +169,16 @@ def run_data(run):
             d["merit_groups"] = {g: {"mc": r.w / r.available_mw, "avail": r.available_mw / 1e3,
                                      "pnom": r.p_nom_mw / 1e3} for g, r in grp.iterrows()}
 
+        cn = tabs["grid_curtailment_per_node"].get(w)
+        if cn is not None:
+            cn = cn[(cn.onshore_and_solar_gwh + cn.offshore_gwh) > 1e-3]
+            d["curt_nodes"] = {r.bus: [round(r.onshore_and_solar_gwh, 3), round(r.offshore_gwh, 3)]
+                               for r in cn.itertuples()}
+
         ll = tabs["grid_line_loading"].get(w)
         if ll is not None:
+            d["line_geo"] = [[r.name, r.component, r.bus0, r.bus1, round(r.rating_mw), round(r.mean_loading, 3),
+                              round(r.share_hours_at_limit, 3)] for r in ll.itertuples()]
             d["lines"] = {f"{r['name']} ({r.bus0} – {r.bus1})": [round(r.share_hours_at_limit, 3),
                                                                    round(r.mean_loading, 3)]
                           for _, r in ll.iterrows()}
@@ -167,7 +208,8 @@ def build():
             i += 1
     weeks = sorted({w for r in runs for w in r["weeks"]})
     data = {"runs": runs, "observed": observed, "weeks": weeks, "observedColor": OBSERVED,
-            "neighbours": NEIGHBOURS}
+            "neighbours": NEIGHBOURS, "geo": geo(),
+            "cmaps": {"mean": cmap("viridis_r"), "share": cmap("magma_r")}}
     html = TEMPLATE.replace("/*DATA*/", json.dumps(data, separators=(",", ":"), default=float)
                             .replace("NaN", "null"))
     (REPORTS / "index.html").write_text(html)
@@ -204,6 +246,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   th { color:var(--label); font-weight:600; border-bottom:1px solid var(--ink); }
   td:first-child, th:first-child { text-align:left; }
   td.best { font-weight:700; }
+  .map { flex:1 1 420px; max-width:560px; min-width:380px; }
   .mgtab { flex:1 1 380px; align-self:center; }
   td.slack { color:#D55E00; font-weight:600; text-align:left; }
   .commit { color:var(--tick); font-size:11.5px; text-align:left; white-space:normal; max-width:420px; }
@@ -231,7 +274,11 @@ Fett: bester der gewählten Läufe.</p>
 <p class="note">Beobachtet: Redispatch-Maßnahmen der vier ÜNB (netztransparenz.de), über ihre Dauer verteilt; ohne
 Aufteilung nach Technologie.</p>
 <div class="row"><div id="curt" class="chart wide"></div><div id="curt_tech" class="chart narrow"></div></div>
-<div class="row"><div id="curt_daily" class="chart wide"></div></div>
+<div class="row"><div id="curt_daily" class="chart wide"></div><div id="curt_hour" class="chart narrow"></div></div>
+<p class="note">Karte: netzbedingte Abregelung der Woche je Netzknoten im Modell, GWh (Netzlauf minus Marktlauf), Balken
+gestapelt nach Onshore-Wind und Solar sowie Offshore-Wind (am Anlandeknoten). Gleicher Maßstab für alle Läufe. Keine
+beobachteten Werte je Region verfügbar. Rechts oben: mittlere Abregelung nach Tagesstunde (Ortszeit), GW.</p>
+<div id="curt_map" class="row"></div>
 
 <h2>Erzeugung in Deutschland nach Technologie (Marktlauf)</h2>
 <p class="note">Beobachtet: Energy-Charts public_power, öffentliche Nettoerzeugung (ohne Industrie-Eigenerzeugung).
@@ -257,15 +304,16 @@ Preis des Laufs, gepunktet: mittlerer beobachteter Preis. Tabelle rechts: je Kat
 (gewichtet mit der verfügbaren Leistung), verfügbare Leistung (installierte Leistung × mittleres p_max_pu der Woche),
 installierte Leistung und deren Verhältnis. Speicher, Pumpspeicher und Importe sind nicht in der Kurve.</p>
 <div id="merit_runs"></div>
-<p class="note">Empirische Merit Order: stündlicher Day-Ahead-Preis über der Residuallast in Deutschland (Last − Wind −
-Solar), beobachtet (Energy-Charts / SMARD) und je Lauf (Marktlauf, Erzeugung nach Abregelung). Importe, Exporte und
-Speicher verschieben die Punkte gegenüber einer reinen Angebotskurve.</p>
-<div class="row"><div id="merit_emp" class="chart wide"></div></div>
 
 <h2>Leitungsauslastung (Netzlauf)</h2>
 <p class="note">Anteil der Stunden an der nutzbaren Grenze (s_nom × s_max_pu), die 15 Leitungen mit dem höchsten Wert
 unter den gewählten Läufen. Keine beobachtete Entsprechung.</p>
 <div class="row"><div id="lines" class="chart wide"></div></div>
+<p class="note">Karte je Lauf: Leitungen und DC-Verbindungen in und um Deutschland, Farbe nach gewählter Kennzahl, Breite
+nach Nennleistung, gestrichelt = DC. Nutzbare Grenze = s_nom × s_max_pu (70 % der thermischen Leistung).</p>
+<div class="ctl">Kennzahl: <select id="line_sel"><option value="mean">Mittlere Auslastung, % der Grenze</option>
+<option value="share">Stunden an der Grenze, % der Woche</option></select></div>
+<div id="line_map" class="row"></div>
 </main>
 <script>
 const D = /*DATA*/;
@@ -516,23 +564,94 @@ function meritRuns() {
   });
 }
 
-function residual(g) {
-  if (!g || !g.load) return null;
-  return g.load.map((l,i) => l === null ? null : (l - ["Offshore wind","Onshore wind","Solar"]
-    .reduce((s,k) => s + ((g[k]||[])[i]||0), 0)) / 1e3);
+function mapLayout(title, extra) {
+  const o = D.geo.outline, shapes = [];
+  return Object.assign(layout(title, {hovermode:"closest", height:560, showlegend:false, margin:{l:8,r:8,t:40,b:30},
+    xaxis:{range:[5.5,15.6], visible:false, fixedrange:false}, yaxis:{range:[47.1,55.4], visible:false,
+    scaleanchor:"x", scaleratio:1/Math.cos(51*Math.PI/180)}}), extra || {});
 }
-function meritEmp() {
-  const o = O(), tr = [];
-  const pts = (x, y, name, color, size) => ({x, y, name, type:"scatter", mode:"markers", text:o.time,
-    marker:{color, size, opacity:0.6, line:{width:0}},
-    hovertemplate:`${name}: %{y:.1f} EUR/MWh bei %{x:.1f} GW Residuallast<br>%{text}<extra></extra>`});
-  if (on.obs && o.price && o.gen) tr.push(pts(residual(o.gen), o.price, "Beobachtet", D.observedColor, 6));
-  runs().forEach(r => { const w = r.weeks[week];
-    if (w.gen && w.price) tr.push(pts(residual(w.gen), w.price, r.label, r.color, 5)); });
-  Plotly.react("merit_emp", tr, layout(`Preis über Residuallast, stündlich, ${weekName(week)}, EUR/MWh über GW`,
-    {hovermode:"closest", height:420, showlegend:true, legend:{orientation:"h", y:-0.15},
-     xaxis:{showline:true, linecolor:"#222222", linewidth:0.9, ticks:"", tickfont:{color:"#444444"}, showgrid:false,
-            zeroline:true, zerolinecolor:"#dcdcdc", title:{text:"Residuallast (Last − Wind − Solar), GW", font:{size:11, color:"#333333"}}}}), CFG);
+function landTraces() {
+  return Object.entries(D.geo.outline).map(([c, [x, y]]) => ({x, y, type:"scatter", mode:"lines", fill:"toself",
+    fillcolor:c === "DE" ? "#eeeeee" : "#f7f7f7", line:{color:"#222222", width:0.5}, hoverinfo:"skip", showlegend:false}));
+}
+function mapBox(id) {
+  const box = document.getElementById(id);
+  [...box.children].forEach(c => { Plotly.purge(c); c.remove(); });
+  return () => { const d = document.createElement("div"); d.className = "chart map"; box.appendChild(d); return d; };
+}
+
+function curtHour() {
+  const o = O(), rs = runs().filter(r => r.weeks[week].curt), tr = [];
+  if (!o.time) return;
+  const byHour = v => { const s = Array(24).fill(0), n = Array(24).fill(0);
+    v.forEach((x,i) => { if (x === null) return; const h = +o.time[i].slice(11,13); s[h] += x; n[h]++; });
+    return s.map((x,h) => n[h] ? x/n[h]/1e3 : null); };
+  const hrs = [...Array(24).keys()];
+  const ln = (y, name, color, width) => ({x:hrs, y, name, type:"scatter", mode:"lines+markers", line:{color, width},
+    marker:{size:4, color}, hovertemplate:`${name}: %{y:.2f} GW um %{x} Uhr<extra></extra>`});
+  if (on.obs && o.curt) tr.push(ln(byHour(o.curt), "Beobachtet", D.observedColor, 1.8));
+  rs.forEach(r => tr.push(ln(byHour(r.weeks[week].curt), r.label, r.color, 1.4)));
+  Plotly.react("curt_hour", tr, layout("Mittlere Abregelung nach Tagesstunde, GW", {hovermode:"closest",
+    xaxis:{tickvals:[0,3,6,9,12,15,18,21], ticksuffix:" h", showline:true, linecolor:"#222222", ticks:"", showgrid:false}}), CFG);
+}
+
+function curtMap() {
+  const add = mapBox("curt_map"), B = D.geo.buses, rs = runs().filter(r => r.weeks[week].curt_nodes);
+  const vmax = Math.max(1e-3, ...rs.flatMap(r => Object.values(r.weeks[week].curt_nodes).map(v => v[0] + v[1])));
+  const H = 1.6, W = 0.07;   // tallest bar in degrees latitude, half width in degrees longitude
+  rs.forEach(r => {
+    const nodes = Object.entries(r.weeks[week].curt_nodes).filter(([b]) => B[b]).sort((a,b) => B[b[0]][1] - B[a[0]][1]);
+    const shapes = [];
+    nodes.forEach(([b, [on_, off]]) => { const [x, y] = B[b], h1 = H*on_/vmax, h2 = H*off/vmax;
+      if (h1 > 0) shapes.push({type:"rect", x0:x-W, x1:x+W, y0:y, y1:y+h1, fillcolor:GROUPS["Onshore wind"], line:{width:0}});
+      if (h2 > 0) shapes.push({type:"rect", x0:x-W, x1:x+W, y0:y+h1, y1:y+h1+h2, fillcolor:GROUPS["Offshore wind"], line:{width:0}}); });
+    const tot = nodes.reduce((a,[,v]) => a + v[0] + v[1], 0);
+    const tr = landTraces();
+    tr.push({x:nodes.map(([b]) => B[b][0]), y:nodes.map(([b]) => B[b][1]), type:"scatter", mode:"markers",
+      marker:{size:3, color:"#222222"}, customdata:nodes.map(([b,v]) => [b, v[0], v[1]]),
+      hovertemplate:"%{customdata[0]}<br>Onshore + Solar %{customdata[1]:.1f} GWh<br>Offshore %{customdata[2]:.1f} GWh<extra></extra>"});
+    // legend: colour squares and a scale bar in the lower left corner
+    const lx = 5.8, ly = 47.5;
+    shapes.push({type:"rect", x0:lx-W, x1:lx+W, y0:ly, y1:ly+H, fillcolor:"#bbbbbb", line:{width:0}});
+    const ann = [{x:lx+0.15, y:ly+H, text:`${fmt(vmax,0)} GWh`, showarrow:false, xanchor:"left", font:{size:10.5}},
+      {x:lx+0.15, y:ly, text:"0", showarrow:false, xanchor:"left", yanchor:"bottom", font:{size:10.5}},
+      {xref:"paper", yref:"paper", x:1, y:0.0, xanchor:"right", showarrow:false, align:"right", font:{size:10.5},
+       text:`<span style="color:${GROUPS["Onshore wind"]}">■</span> Onshore + Solar &nbsp; <span style="color:${GROUPS["Offshore wind"]}">■</span> Offshore`}];
+    Plotly.newPlot(add(), tr, mapLayout(`${r.label}: ${fmt(tot,0)} GWh, ${weekName(week)}`, {shapes, annotations:ann}), CFG);
+  });
+}
+
+function lineMap() {
+  const add = mapBox("line_map"), B = D.geo.buses, key = document.getElementById("line_sel").value;
+  const col = key === "mean" ? 5 : 6, cm = D.cmaps[key], k = cm.length;
+  const title = key === "mean" ? "mittlere Auslastung" : "Stunden an der Grenze";
+  runs().filter(r => r.weeks[week].line_geo).forEach(r => {
+    const L = r.weeks[week].line_geo.filter(l => B[l[2]] && B[l[3]]);
+    const rmax = Math.max(...L.map(l => l[4]));
+    const groups = {};
+    L.forEach(l => { const ci = Math.min(k-1, Math.floor(Math.max(0, Math.min(1, l[col])) * k));
+      const wi = l[4]/rmax > 0.66 ? 2 : l[4]/rmax > 0.33 ? 1 : 0, key2 = `${ci}|${wi}|${l[1]}`;
+      (groups[key2] = groups[key2] || []).push(l); });
+    const tr = landTraces();
+    Object.entries(groups).sort((a,b) => +a[0].split("|")[0] - +b[0].split("|")[0]).forEach(([g, ls]) => {
+      const [ci, wi, comp] = g.split("|"), x = [], y = [];
+      ls.forEach(l => { x.push(B[l[2]][0], B[l[3]][0], null); y.push(B[l[2]][1], B[l[3]][1], null); });
+      tr.push({x, y, type:"scatter", mode:"lines", hoverinfo:"skip", line:{color:cm[+ci], width:[1, 2.2, 3.6][+wi],
+        dash:comp === "Link" ? "dash" : "solid"}});
+    });
+    tr.push({x:L.map(l => (B[l[2]][0]+B[l[3]][0])/2), y:L.map(l => (B[l[2]][1]+B[l[3]][1])/2), type:"scatter",
+      mode:"markers", marker:{size:7, color:"rgba(0,0,0,0)"},
+      customdata:L.map(l => [l[0], l[2], l[3], l[4], 100*l[5], 100*l[6]]),
+      hovertemplate:"%{customdata[0]} (%{customdata[1]} – %{customdata[2]})<br>%{customdata[3]:,.0f} MW<br>" +
+        "mittlere Auslastung %{customdata[4]:.0f} %<br>an der Grenze %{customdata[5]:.0f} % der Stunden<extra></extra>"});
+    // colour bar
+    tr.push({x:[null], y:[null], type:"scatter", mode:"markers", hoverinfo:"skip", marker:{color:[0], cmin:0, cmax:100,
+      colorscale:cm.map((c,i) => [i/(k-1), c]), showscale:true, colorbar:{orientation:"h", thickness:8, len:0.7, x:0.5,
+      y:-0.02, yanchor:"top", ticksuffix:" %", tickfont:{size:10}, outlinewidth:0}}});
+    const n = L.filter(l => l[6] > 0).length;
+    Plotly.newPlot(add(), tr, mapLayout(`${r.label}: ${title}, ${weekName(week)} (${n} von ${L.length} an der Grenze)`,
+      {margin:{l:8,r:8,t:40,b:50}}), CFG);
+  });
 }
 
 function lines() {
@@ -549,7 +668,9 @@ function lines() {
     xaxis:{showgrid:true, gridcolor:"#dcdcdc", ticks:"", showline:true, linecolor:"#222222"}}), CFG);
 }
 
-function render() { scores(); price(); curtailment(); generation(); exchange(); merit(); meritRuns(); meritEmp(); lines(); }
+function render() { scores(); price(); curtailment(); curtHour(); curtMap(); generation(); exchange(); merit(); meritRuns();
+  lines(); lineMap(); }
+document.getElementById("line_sel").onchange = lineMap;
 controls(); render();
 </script></body></html>
 """
