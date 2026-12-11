@@ -1,0 +1,10 @@
+# Run "Anfahrkosten (nach Brennstoffpreisen)": unit commitment with start-up/shut-down costs on top
+# of the run "Brennstoffpreise 2025" (trade limits with maxNetPos, fuel and CO2 prices of the day),
+# without the must-run. Use after config/config.backcast.yaml:
+#   workshop/run_backcast.sh "Anfahrkosten (nach Brennstoffpreisen)" config/backcast_uc_on_fuel_prices.yaml
+backcast:
+  calibration_options:
+    trade_limits: true
+    fuel_prices: true
+    mustrun: false
+    unit_commitment: true

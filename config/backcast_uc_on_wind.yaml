@@ -1,0 +1,10 @@
+# Run "Anfahrkosten (nach Wind)": unit commitment with start-up/shut-down costs on top of the
+# run "Wind adjustment", i.e. without the later trade limits, fuel prices of the day and must-run.
+# Use after config/config.backcast.yaml:
+#   workshop/run_backcast.sh "Anfahrkosten (nach Wind)" config/backcast_uc_on_wind.yaml
+backcast:
+  calibration_options:
+    trade_limits: false
+    fuel_prices: false
+    mustrun: false
+    unit_commitment: true

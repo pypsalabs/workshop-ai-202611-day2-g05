@@ -46,6 +46,13 @@ SCORES = [  # column, name, unit, lower is better
 W, H = 13.333, 7.5
 # optional, in the run folder: trade capacity before/after (workshop/trade_capacity_table.py)
 TRADE_TABLE = "trade_capacity.csv"
+# optional, in the run folder: unit commitment parameters (workshop/unit_commitment_table.py)
+UC_TABLE = "unit_commitment.csv"
+# optional, in the run folder: what changed, one item per line, written by hand. Replaces the
+# list of commits, e.g. when a run switches changes off and the commits would mislead.
+CHANGE_TEXT = "change.txt"
+UC_NAMES = {"nuclear": "Nuclear", "lignite": "Lignite", "coal": "Hard coal", "CCGT": "CCGT", "OCGT": "OCGT",
+            "oil": "Oil"}
 
 
 def git(*args):
@@ -66,6 +73,16 @@ class Run:
     def trade_capacity(self):
         path = self.path / TRADE_TABLE
         return pd.read_csv(path, dtype={"week": str}) if path.exists() else None
+
+    def unit_commitment(self):
+        path = self.path / UC_TABLE
+        return pd.read_csv(path, dtype={"week": str}) if path.exists() else None
+
+    def change_text(self):
+        path = self.path / CHANGE_TEXT
+        if not path.exists():
+            return None
+        return [line.strip().lstrip("-• ").strip() for line in path.read_text().splitlines() if line.strip()]
 
     def predictions(self, week):
         p = pd.read_csv(self.path / week / "predictions.csv", parse_dates=["time_local"])
@@ -107,6 +124,9 @@ def write_markdown(cur, prev, orig, commits):
         out += [f"Compared with the previous run **{prev.label}** (`{prev.path.name}`)"
                 + (f" and the original baseline (`{orig.path.name}`)." if orig else ".")]
     out += ["", "## What changed in the model", ""]
+    text = cur.change_text()
+    if text:
+        out += [f"- {t}" for t in text] + ["", "Model commits since the compared run:"]
     if commits:
         out += [f"- `{h}` {s}" for h, s in commits]
         if prev and prev.commit and cur.commit:
@@ -228,6 +248,42 @@ def draw_trade_table(fig, trade, y):
     return y - 0.022 * (note.count("\n") + 1)
 
 
+def draw_uc_table(fig, uc, y):
+    """Unit commitment parameters per technology (German blocks), cycle cost per week. Returns the y below it."""
+    weeks = list(dict.fromkeys(uc.week))
+    fig.text(0.05, y, "Unit commitment of thermal blocks (both runs)", fontsize=13.5, fontweight="bold",
+             color=st.TEXT, va="top")
+    y -= 0.04
+    cols = [(0.05, "left", ""), (0.175, "right", "min load"), (0.225, "right", "up/down"), (0.27, "right", "ramp")]
+    cols += [(0.30 + 0.045 * (k + 1), "right", WEEK_NAMES.get(w, w)[:3]) for k, w in enumerate(weeks)]
+    fig.text(0.30 + 0.045 * len(weeks), y, "EUR/MW per cycle", fontsize=8.5, color=st.LABEL, va="top",
+             ha="right")
+    y -= 0.022
+    for x, ha, head in cols:
+        fig.text(x, y, head, fontsize=8.5, color=st.LABEL, va="top", ha=ha)
+    y -= 0.025
+    fig.add_artist(plt.Line2D([0.05, cols[-1][0]], [y + 0.004, y + 0.004], color=st.TEXT, lw=0.6))
+    for carrier in dict.fromkeys(uc.carrier):
+        rows = uc[uc.carrier == carrier].set_index("week")
+        r = rows.iloc[0]
+        name = UC_NAMES.get(carrier, carrier) + ("*" if r.scope != "DE" else "")
+        vals = [name, f"{r.min_load_pu:.0%}", f"{r.min_up_h:.0f}/{r.min_down_h:.0f} h",
+                f"{r.ramp_pu_per_h:.0%}/h"] + [f"{rows.at[w, 'cycle_cost_eur_per_mw']:.0f}" for w in weeks]
+        for (x, ha, _), v in zip(cols, vals):
+            fig.text(x, y, v, fontsize=9.5, color=st.TEXT, va="top", ha=ha,
+                     fontweight="bold" if x > 0.3 else "normal")
+        y -= 0.0215
+    y -= 0.008
+    note = ("min load, min down time, start-up fuel and wear: Schill, Pahle, Gambardella 2016,\n"
+            "DIW Discussion Paper 1540, Tab. 2; cycle = wear + fuel x (fuel + CO2 price),\n"
+            "half at start-up, half at shut-down. Min up time, ramps: PyPSA-Eur\n"
+            "unit_commitment.csv (IRENA 2019, Agora 2017). Linearised UC (Hua et al. 2017).")
+    if (uc.scope != "DE").any():
+        note += "\n* no German blocks; mean over the neighbours"
+    fig.text(0.05, y, note, fontsize=7.5, color=st.FAINT, va="top", linespacing=1.3)
+    return y - 0.0195 * (note.count("\n") + 1)
+
+
 def draw_slide(cur, prev, orig, commits):
     st.use()
     fig = plt.figure(figsize=(W, H), layout="none")
@@ -240,12 +296,17 @@ def draw_slide(cur, prev, orig, commits):
     y = 0.79
     fig.text(0.05, y, "What changed", fontsize=13.5, fontweight="bold", color=st.TEXT, va="top")
     y -= 0.045
-    items = [s for _, s in commits] or ["No committed model change"]
+    items = cur.change_text() or [s for _, s in commits] or ["No committed model change"]
     if cur.dirty:
         items.append("plus uncommitted changes (model.diff)")
     trade = cur.trade_capacity()
-    max_items = 1 if trade is not None else 6
-    size, width, step = (10, 56, 0.03) if trade is not None else (11, 44, 0.034)
+    uc = cur.unit_commitment()
+    if trade is None and uc is not None:
+        trade, draw_table = uc, draw_uc_table
+    else:
+        draw_table = draw_trade_table
+    max_items = (3 if draw_table is draw_uc_table else 1) if trade is not None else 6
+    size, width, step = (10, 56, 0.026) if trade is not None else (11, 44, 0.034)
     for text in items[:max_items]:
         lines = textwrap.wrap(text, width)[:3]
         fig.text(0.05, y, "•", fontsize=size, color=st.TEXT, va="top")
@@ -257,7 +318,7 @@ def draw_slide(cur, prev, orig, commits):
         y -= 0.03
 
     if trade is not None:
-        y = draw_trade_table(fig, trade, y - 0.01)
+        y = draw_table(fig, trade, y - 0.01)
         y -= 0.015
         fig.text(0.05, y, "Scores, previous → this run", fontsize=13.5, fontweight="bold", color=st.TEXT,
                  va="top")

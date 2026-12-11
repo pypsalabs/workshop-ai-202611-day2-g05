@@ -765,6 +765,10 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
         The full workflow configuration.
     """
     options = calibration_options(config)
+    if options["unit_commitment"] and options["mustrun"]:
+        # both set p_min_pu; for committable blocks it is a bound per online MW, so the must-run
+        # floor would be lost without notice. Not combined yet.
+        raise ValueError("calibration_options: unit_commitment and mustrun cannot be on together yet.")
     if options["fuel_prices"]:
         apply_fuel_prices(n)  # before the unit commitment: start-up costs use these prices
     apply_thermal_unavailability(n)
