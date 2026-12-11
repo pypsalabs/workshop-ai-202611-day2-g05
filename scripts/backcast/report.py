@@ -98,10 +98,11 @@ def label_bars(ax, x, v, fmt="{:,.0f}", fontsize=7):
 def hbar_compare(ax, model, observed, title):
     """Horizontal bars per category: model and observed side by side."""
     y = np.arange(len(model))
-    ax.barh(y + 0.2, model.values, height=0.38, color=MODEL, linewidth=0, zorder=2)
+    ax.barh(y + 0.2, model.values, height=0.38, color=MODEL, linewidth=0, zorder=2, label="Model")
     if observed is not None:
         ax.barh(y - 0.2, observed.reindex(model.index).values, height=0.38, color=OBSERVED, linewidth=0,
-                zorder=2)
+                zorder=2, label="Observed")
+        ax.legend(loc="lower right", frameon=False, fontsize=7, handlelength=0.9, handleheight=0.9)
     ax.set_yticks(y, model.index)
     ax.invert_yaxis()
     ax.grid(axis="y", visible=False)
@@ -322,7 +323,7 @@ def plot_exchange(fn):
 
 def plot_generation(fn):
     fig = plt.figure(figsize=(12.0, 8.0))
-    gs = fig.add_gridspec(len(W), 4, width_ratios=[2.4, 2.4, 1.2, 0.9])
+    gs = fig.add_gridspec(len(W) + 1, 4, width_ratios=[2.4, 2.4, 1.2, 0.9], height_ratios=[1] * len(W) + [0.04])
     csv = {}
     ymax = max(w["gen"].clip(lower=0).sum(axis=1).max() for w in W.values()) / 1e3 * 1.05
     for i, (week, w) in enumerate(W.items()):
@@ -362,9 +363,11 @@ def plot_generation(fn):
         csv[week] = gen.add_prefix("model_").join(load.rename("model_load")).join(
             obs.add_prefix("observed_").join(obs_load.rename("observed_load")) if obs is not None else None)
     from matplotlib.patches import Patch
-    fig.legend(handles=[Patch(facecolor=c, label=g) for g, c in
-                        [(g, st.GROUPS[g]) for g in st.GROUPS if g != "Nuclear"] + [("Load shedding", SHED)]],
-               loc="outside lower left", ncols=12, frameon=False, fontsize=7, handlelength=0.9, handleheight=0.9)
+    leg_ax = fig.add_subplot(gs[len(W), :])
+    leg_ax.axis("off")
+    leg_ax.legend(handles=[Patch(facecolor=c, label=g) for g, c in
+                           [(g, st.GROUPS[g]) for g in st.GROUPS if g != "Nuclear"] + [("Load shedding", SHED)]],
+               loc="center left", ncols=12, frameon=False, fontsize=7, handlelength=0.9, handleheight=0.9)
     write_csv(csv, fn.with_suffix(".csv"))
     save(fig, fn, "Generation in Germany by technology (market run)",
          [SRC_GEN + "; model load is total load (ENTSO-E)"])
