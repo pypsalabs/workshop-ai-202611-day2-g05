@@ -44,6 +44,8 @@ SCORES = [  # column, name, unit, lower is better
     ("curtailment_daily_correlation", "Curtailment correlation", "", False),
 ]
 W, H = 13.333, 7.5
+# optional, in the run folder: trade capacity before/after (workshop/trade_capacity_table.py)
+TRADE_TABLE = "trade_capacity.csv"
 
 
 def git(*args):
@@ -60,6 +62,10 @@ class Run:
         m = re.search(r"^- Commit: (\w+)", info, re.M)
         self.commit = m.group(1) if m else None
         self.dirty = (self.path / "model.diff").exists()
+
+    def trade_capacity(self):
+        path = self.path / TRADE_TABLE
+        return pd.read_csv(path, dtype={"week": str}) if path.exists() else None
 
     def predictions(self, week):
         p = pd.read_csv(self.path / week / "predictions.csv", parse_dates=["time_local"])
@@ -113,6 +119,23 @@ def write_markdown(cur, prev, orig, commits):
     if prev and prev.dirty:
         out += ["- Note: the compared run had uncommitted changes itself (its `model.diff`)."]
 
+    trade = cur.trade_capacity()
+    if trade is not None:
+        weeks = list(dict.fromkeys(trade.week))
+        out += ["", "## Cross-border trade capacity of the market run, MW", "",
+                "Before: lines at s_nom x s_max_pu plus DC links. After: published trade limits "
+                "(JAO maxBex / NTC), mean over the scored days of the week. "
+                "Export = from the first zone to the second.", ""]
+        cols = ["Border", "Export before"] + [f"Export {WEEK_NAMES.get(w, w)}" for w in weeks] \
+            + ["Import before"] + [f"Import {WEEK_NAMES.get(w, w)}" for w in weeks] + ["Source"]
+        out += ["| " + " | ".join(cols) + " |", "|:--|" + "--:|" * (len(cols) - 2) + ":--|"]
+        first = trade[trade.week == weeks[0]].set_index("border")
+        for border, r in first.iterrows():
+            per = {w: trade[(trade.week == w) & (trade.border == border)].iloc[0] for w in weeks}
+            row = [border, f"{r.before_export:,.0f}"] + [f"{per[w].after_export:,.0f}" for w in weeks] \
+                + [f"{r.before_import:,.0f}"] + [f"{per[w].after_import:,.0f}" for w in weeks] + [r.source]
+            out.append("| " + " | ".join(row) + " |")
+
     out += ["", "## Change in results", "", "✓ better, ✗ worse. Bias closer to zero is better.", ""]
     cols = ["Score", "Week"]
     if orig:
@@ -142,13 +165,62 @@ def write_markdown(cur, prev, orig, commits):
     (cur.path / "CHANGES.md").write_text("\n".join(out))
 
 
+def draw_trade_table(fig, trade, y):
+    """German borders, GW: before and after per week, export and import. Returns the y below it."""
+    weeks = list(dict.fromkeys(trade.week))
+    de = trade[trade["from"] == "DE"]
+    fig.text(0.05, y, "Trade capacity of DE-LU, GW (market run)", fontsize=13.5, fontweight="bold",
+             color=st.TEXT, va="top")
+    y -= 0.04
+    # columns: border | export before, after per week | import before, after per week
+    step = 0.036
+    x_exp = [0.135 + k * step for k in range(1 + len(weeks))]
+    x_imp = [x_exp[-1] + 0.06 + k * step for k in range(1 + len(weeks))]
+    heads = ["before"] + [WEEK_NAMES.get(w, w)[:3] for w in weeks]
+    for xs, title in ((x_exp, "Export"), (x_imp, "Import")):
+        fig.text(xs[-1], y, title, fontsize=9.5, fontweight="bold", color=st.TEXT, va="top", ha="right")
+        for x, h in zip(xs, heads):
+            fig.text(x, y - 0.024, h, fontsize=8.5, color=st.LABEL, va="top", ha="right")
+    y -= 0.05
+    fig.add_artist(plt.Line2D([0.05, x_imp[-1]], [y + 0.004, y + 0.004], color=st.TEXT, lw=0.6))
+    nodata = False
+    for border in dict.fromkeys(de.border):
+        rows = {w: de[(de.week == w) & (de.border == border)].iloc[0] for w in weeks}
+        r0 = rows[weeks[0]]
+        mark = "*" if r0.source != "published" else ""
+        nodata |= bool(mark)
+        fig.text(0.05, y, f"{r0.to}{mark}", fontsize=9.5, color=st.TEXT, va="top")
+        for xs, col in ((x_exp, "export"), (x_imp, "import")):
+            vals = [r0[f"before_{col}"]] + [rows[w][f"after_{col}"] for w in weeks]
+            for k, (x, v) in enumerate(zip(xs, vals)):
+                fig.text(x, y, f"{v / 1e3:.1f}", fontsize=9.5, va="top", ha="right",
+                         color=st.TICK if k == 0 else st.TEXT, fontweight="normal" if k == 0 else "bold")
+        y -= 0.0225
+    sums = de[de.source == "published"].groupby("week")[["before_export", "after_export",
+                                                         "before_import", "after_import"]].sum()
+    fig.add_artist(plt.Line2D([0.05, x_imp[-1]], [y + 0.002, y + 0.002], color=st.GRID, lw=0.6))
+    y -= 0.004
+    fig.text(0.05, y, "sum*" if nodata else "sum", fontsize=9.5, color=st.TEXT, va="top")
+    for xs, col in ((x_exp, "export"), (x_imp, "import")):
+        vals = [sums[f"before_{col}"].iloc[0]] + [sums.at[w, f"after_{col}"] for w in weeks]
+        for k, (x, v) in enumerate(zip(xs, vals)):
+            fig.text(x, y, f"{v / 1e3:.1f}", fontsize=9.5, va="top", ha="right",
+                     color=st.TICK if k == 0 else st.TEXT, fontweight="normal" if k == 0 else "bold")
+    y -= 0.027
+    note = "before: lines × s_max_pu + DC links; after: published limits, weekly mean"
+    if nodata:
+        note += "\n* no published data, lines kept; sum without these borders"
+    fig.text(0.05, y, note, fontsize=8, color=st.FAINT, va="top", linespacing=1.3)
+    return y - 0.022 * (note.count("\n") + 1)
+
+
 def draw_slide(cur, prev, orig, commits):
     st.use()
     fig = plt.figure(figsize=(W, H), layout="none")
     fig.text(0.05, 0.93, f"Run: {cur.label}", fontsize=22, fontweight="bold", color=st.TEXT, va="top")
     sub = f"compared with the previous run “{prev.label}”" if prev else "no earlier run to compare with"
     fig.text(0.05, 0.865, sub, fontsize=12.5, color=st.LABEL, va="top")
-    fig.text(0.05, 0.03, f"PyPSA-Eur backcast of Germany 2025 · {cur.path.name}", fontsize=8.5, color=st.FAINT)
+    fig.text(0.05, 0.02, f"PyPSA-Eur backcast of Germany 2025 · {cur.path.name}", fontsize=8.5, color=st.FAINT)
 
     # left column: what changed, score deltas
     y = 0.79
@@ -157,19 +229,40 @@ def draw_slide(cur, prev, orig, commits):
     items = [s for _, s in commits] or ["No committed model change"]
     if cur.dirty:
         items.append("plus uncommitted changes (model.diff)")
-    for text in items[:6]:
-        lines = textwrap.wrap(text, 44)[:3]
-        fig.text(0.05, y, "•", fontsize=11, color=st.TEXT, va="top")
-        fig.text(0.064, y, "\n".join(lines), fontsize=11, color=st.TEXT, va="top", linespacing=1.3)
-        y -= 0.034 * len(lines) + 0.012
-    if len(items) > 6:
-        fig.text(0.064, y, f"… and {len(items) - 6} more (CHANGES.md)", fontsize=10, color=st.LABEL, va="top")
-        y -= 0.04
+    trade = cur.trade_capacity()
+    max_items = 1 if trade is not None else 6
+    size, width, step = (10, 56, 0.03) if trade is not None else (11, 44, 0.034)
+    for text in items[:max_items]:
+        lines = textwrap.wrap(text, width)[:3]
+        fig.text(0.05, y, "•", fontsize=size, color=st.TEXT, va="top")
+        fig.text(0.064, y, "\n".join(lines), fontsize=size, color=st.TEXT, va="top", linespacing=1.3)
+        y -= step * len(lines) + 0.012
+    if len(items) > max_items:
+        fig.text(0.064, y, f"… and {len(items) - max_items} more (CHANGES.md)", fontsize=10, color=st.LABEL,
+                 va="top")
+        y -= 0.035
 
-    y = min(y - 0.03, 0.40)
-    fig.text(0.05, y, "Scores, previous → this run", fontsize=13.5, fontweight="bold", color=st.TEXT, va="top")
-    y -= 0.05
-    for col, name, unit, low in [SCORES[0], SCORES[3]]:
+    if trade is not None:
+        y = draw_trade_table(fig, trade, y - 0.01)
+        y -= 0.015
+        fig.text(0.05, y, "Scores, previous → this run", fontsize=13.5, fontweight="bold", color=st.TEXT,
+                 va="top")
+        y -= 0.045
+        for col, name, unit, low in [SCORES[0], SCORES[3]]:
+            parts = []
+            for w in cur.weeks:
+                v = cur.metrics.at[w, col]
+                o = prev.metrics.at[w, col] if prev else None
+                parts.append(f"{WEEK_NAMES.get(w, w)[:3]} " + (f"{o:.1f} → {v:.1f} ({v - o:+.1f})" if prev else f"{v:.1f}"))
+            fig.text(0.05, y, f"{name}, {unit}", fontsize=9.5, color=st.LABEL, va="top")
+            fig.text(0.064, y - 0.024, "   ·   ".join(parts), fontsize=10, color=st.TEXT, va="top")
+            y -= 0.053
+    else:
+        y = min(y - 0.03, 0.40)
+        fig.text(0.05, y, "Scores, previous → this run", fontsize=13.5, fontweight="bold", color=st.TEXT,
+                 va="top")
+        y -= 0.05
+    for col, name, unit, low in [] if trade is not None else [SCORES[0], SCORES[3]]:
         fig.text(0.05, y, f"{name}, {unit}", fontsize=11, color=st.LABEL, va="top")
         y -= 0.035
         for w in cur.weeks:
