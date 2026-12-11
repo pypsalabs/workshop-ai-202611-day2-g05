@@ -4,17 +4,13 @@ Compared with the previous run **Thermal non-availability** (`2026-12-11_0942_th
 
 ## What changed in the model
 
-- `7e3ada8` Add observed generation and cross-border exchange of the training weeks
 - `aa09f12` One evaluation report over all weeks, with observed generation and exchange
 - `8d8f8b9` Add Norway and Sweden (NO2, SE3, SE4) as price-elastic boundary nodes
 
 ```
-rules/backcast.smk                       |  44 ++-
- scripts/backcast/fetch_observed_extra.py |  98 +++++
- scripts/backcast/report.py               | 658 +++++++++++++++++++++++++++++++
- scripts/backcast/report_week.py          | 469 ----------------------
- workshop/calibration.py                  | 112 ++++++
- 5 files changed, 895 insertions(+), 486 deletions(-)
+rules/backcast.smk      |  44 +++++++++++--------
+ workshop/calibration.py | 112 ++++++++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 139 insertions(+), 17 deletions(-)
 ```
 
 ## Change in results
@@ -38,4 +34,10 @@ rules/backcast.smk                       |  44 ++-
 
 ## Summary
 
-_To be written after looking at the figures._
+The model change is `8d8f8b9`: Norway and Sweden (NO2, SE3, SE4) were added as price-elastic boundary nodes, joined by the real interconnectors. `aa09f12` only changes the report. The Nordic cables are a structural part of the system, and the reference prices are from 2024 only, so the change itself does not fit the training weeks.
+
+Curtailment falls sharply in both weeks: from 236 to 109 GWh in January and from 738 to 586 GWh in June. NordLink and Baltic Cable land in northern Germany, where the curtailment occurs. In the grid run, wind there can now flow north instead of through the congested north-south lines. This helps June, where the model curtailed far too much (MAE 72.8 to 51.5 GWh/day), and hurts January, where it already curtailed too little (322 GWh observed; MAE 20.6 to 30.4).
+
+Prices follow the hourly pattern better (correlation 0.83 to 0.89 in January, 0.90 to 0.92 in June), but the MAE gets worse. In June the price plateau of about 80 to 85 EUR/MWh drops by roughly 5, which makes the bias worse (-3.5 to -7.0). In January the low prices on 6 and 7 January rise further, because the Nordics now buy German wind at their 2024 reference price minus a few EUR. Germany's net exports were already too high in January (model 1,215 GWh, observed 152), and the Nordic links add to that.
+
+So the Nordic links are realistic, but they amplify the model's existing export bias. The more likely causes are the wind profile (BACKCAST.md: offshore too high, onshore too peaky) and the other neighbours (NL, CZ, PL), not the Nordic step sizes. Tuning the steps to win back the January score would be fitting to the training weeks.

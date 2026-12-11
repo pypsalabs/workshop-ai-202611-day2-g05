@@ -32,6 +32,8 @@ import studystyle as st  # noqa: E402
 
 REPORTS = ROOT / "workshop/reports"
 MODEL_PATHS = ["workshop/calibration.py", "config", "rules", "scripts", "data/custom_extra_functionality.py"]
+# evaluation and data-fetch scripts: they change the report, not the model
+NOT_MODEL = [":(exclude)scripts/backcast/report*.py", ":(exclude)scripts/backcast/fetch_*.py"]
 WEEK_NAMES = {"2025-01-06": "January", "2025-06-23": "June"}
 SCORES = [  # column, name, unit, lower is better
     ("price_mae", "Price MAE", "EUR/MWh", True),
@@ -77,7 +79,7 @@ def changes(cur, prev):
     """Model commits between the compared run and this run, oldest first."""
     if not (cur.commit and prev and prev.commit):
         return []
-    log = git("log", "--reverse", "--format=%h %s", f"{prev.commit}..{cur.commit}", "--", *MODEL_PATHS)
+    log = git("log", "--reverse", "--format=%h %s", f"{prev.commit}..{cur.commit}", "--", *MODEL_PATHS, *NOT_MODEL)
     return [line.split(" ", 1) for line in log.splitlines() if line]
 
 
@@ -102,7 +104,7 @@ def write_markdown(cur, prev, orig, commits):
     if commits:
         out += [f"- `{h}` {s}" for h, s in commits]
         if prev and prev.commit and cur.commit:
-            stat = git("diff", "--stat", f"{prev.commit}..{cur.commit}", "--", *MODEL_PATHS)
+            stat = git("diff", "--stat", f"{prev.commit}..{cur.commit}", "--", *MODEL_PATHS, *NOT_MODEL)
             out += ["", "```", stat, "```"]
     else:
         out += ["- No committed model change since the compared run."]
