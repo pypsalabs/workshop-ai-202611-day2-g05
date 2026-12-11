@@ -659,6 +659,100 @@ def apply_fuel_prices(n: pypsa.Network) -> None:
     n.generators.loc[gens, "marginal_cost"] = new.mean()
 
 
+# --- Bids of German wind and solar below zero ---------------------------------
+#
+# In the model all wind and solar offers at about 0 EUR/MWh, so the price never
+# goes below zero (observed: 457 negative hours in 2024 in DE-LU). In the real
+# day-ahead market they offer by how they are paid:
+#
+# - Fixed feed-in tariff (small PV up to 100 kW, sold by the TSOs) and own
+#   consumption: not controllable, produces whatever the price.
+# - Market premium: the plant loses the premium once the price is below zero,
+#   so it offers down to minus its premium. Plants since 2016 get no premium in
+#   longer spells of negative prices (EEG section 51: 6 h, 4 h, 3 h, since
+#   March 2025 every negative hour), so they offer near zero; older plants are
+#   not covered and keep their premium.
+# - Other direct marketing (post-EEG plants, PPAs): no premium, curtail at
+#   negative prices by contract, offer at about 0.
+#
+# Each German wind and solar generator is split into tranches by these groups,
+# with the share of capacity and an offer each (RES_TRANCHES). Shares from the
+# marketed capacity at the end of 2024 / February 2025 (Oeko-Institut and
+# Montel for BMWK, "Monitoring der Direktvermarktung: Jahresbericht 2024 &
+# Ausblick 2025", Table 1 and Figures 1, 4 and 29; from netztransparenz.de):
+# PV about 28 GW market premium and 8.5 GW other direct marketing of about
+# 100 GW installed, the rest (about 63 %) fixed tariff or own consumption;
+# onshore about 50 GW market premium and 12 GW other direct marketing of about
+# 63 GW; offshore about 6.5 GW market premium and 2.5 GW other direct marketing.
+# Offers: market premium = value of the plant's support minus the market value
+# of 2024 of its technology, roughly: old onshore (2005 to 2016, about 8.5 to
+# 9 ct/kWh, no section 51) about 25 EUR/MWh; old offshore (2010 to 2016,
+# 15 to 19 ct/kWh) about 90; PV and plants since 2016 small or zero, and
+# section 51 pushes them to zero, so 10 to 15. The fixed-tariff PV is not
+# controllable; it is given -100 EUR/MWh, the depth below which hardly any
+# hour of 2024 cleared (same report, Figure 23: average negative price 2024
+# about -11 EUR/MWh, hours below -100 very rare), so the model can still clear
+# when it has less flexible demand than reality. Assumptions from 2024
+# information, nothing fitted to the 2025 training weeks.
+#
+# Effect on the grid run: the TSO curtails the cheapest tranche first, i.e.
+# plants in other direct marketing and with section 51 before old plants and
+# small PV, which matches Redispatch 2.0 (small PV below 100 kW is not
+# controllable). Neighbouring countries keep their offers near zero.
+# Germany only, both variants. Capacity, availability and carrier stay as they
+# are, so reports and the curtailment score see the same totals.
+
+RES_TRANCHES = {  # carrier prefix: [(name, share of capacity, offer EUR/MWh)]
+    "solar": [
+        ("fixed tariff", 0.63, -100.0),
+        ("market premium", 0.28, -15.0),
+        ("other DV", 0.09, 0.0),
+    ],
+    "onwind": [
+        ("market premium old", 0.55, -25.0),  # 2005 to 2016, no section 51 (incl. 2 % fixed tariff)
+        ("market premium new", 0.26, -10.0),  # since 2017, section 51
+        ("other DV", 0.19, 0.0),  # post-EEG and PPA
+    ],
+    "offwind": [
+        ("market premium old", 0.36, -90.0),  # 2010 to 2016, about 3.3 GW
+        ("market premium new", 0.37, -10.0),  # since 2017, section 51
+        ("other DV", 0.27, 0.0),  # PPA, zero-subsidy farms
+    ],
+}
+RES_BID_COUNTRIES = ["DE"]
+
+
+def apply_res_bids(n: pypsa.Network) -> None:
+    """Split German wind and solar generators into tranches that offer below zero."""
+    g = n.generators
+    country = g.bus.map(n.buses.country)
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
+    for prefix, tranches in RES_TRANCHES.items():
+        shares = sum(s for _, s, _ in tranches)
+        if abs(shares - 1.0) > 1e-6:
+            raise ValueError(f"RES_TRANCHES[{prefix}]: shares add up to {shares}, not 1.")
+        gens = g.index[g.carrier.str.startswith(prefix) & country.isin(RES_BID_COUNTRIES) & (g.p_nom > 0)]
+        if gens.empty:
+            continue
+        p_nom = g.loc[gens, "p_nom"].copy()
+        (first, share0, bid0), rest = tranches[0], tranches[1:]
+        for label, share, bid in rest:
+            names = pd.Index([f"{name} {label}" for name in gens])
+            n.add(
+                "Generator",
+                names,
+                bus=g.loc[gens, "bus"].to_numpy(),
+                carrier=g.loc[gens, "carrier"].to_numpy(),
+                p_nom=(p_nom * share).to_numpy(),
+                p_max_pu=p_max_pu[gens].set_axis(names, axis=1),
+                marginal_cost=bid,
+                efficiency=1.0,
+            )
+        n.generators.loc[gens, "p_nom"] = p_nom * share0
+        n.generators.loc[gens, "marginal_cost"] = bid0
+        n.generators_t.marginal_cost = n.generators_t.marginal_cost.drop(columns=gens, errors="ignore")
+
+
 # --- Unit commitment of thermal plants (linearised) --------------------------
 #
 # Without it, every thermal block can go from 0 to full output and back in any
@@ -785,7 +879,7 @@ def apply_unit_commitment(n: pypsa.Network) -> None:
 
 def calibration_options(config: dict) -> dict:
     """Switches in backcast: calibration_options of the config (default: as in config.backcast.yaml)."""
-    defaults = {"trade_limits": True, "unit_commitment": False, "fuel_prices": True, "mustrun": MUSTRUN}
+    defaults = {"trade_limits": True, "unit_commitment": False, "fuel_prices": True, "mustrun": MUSTRUN, "res_bids": False}
     return defaults | (config.get("backcast", {}).get("calibration_options") or {})
 
 
@@ -815,6 +909,8 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
         apply_mustrun(n)  # after the outages: never above p_max_pu
     add_nordic_boundary(n)
     apply_wind_correction(n, config)
+    if options["res_bids"]:
+        apply_res_bids(n)  # after the wind correction: splits the final capacity and availability
     if variant == "market" and options["trade_limits"]:
         apply_trade_limits(n)
     if options["unit_commitment"]:

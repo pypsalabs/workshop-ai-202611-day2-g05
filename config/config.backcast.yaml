@@ -106,6 +106,7 @@ backcast:
     trade_limits: true       # market run: published cross-border trade limits (maxBex/NTC, maxNetPos)
     mustrun: true            # German thermal and biomass plants: monthly must-run of 2024 (data/backcast/mustrun_2024.csv)
     fuel_prices: true        # gas, hard coal, lignite and CO2 at the price of the day (data/backcast/fuel_prices_2025.csv)
+    res_bids: false          # German wind and solar offer below zero, in tranches by support scheme
     unit_commitment: false   # thermal blocks: minimum load, up/down times, ramps, start-up/shut-down costs (linearised)
   calibration: workshop/calibration.py # calibrate(n, variant, config), applied before each solve
   observed_dir: data/backcast/observed
