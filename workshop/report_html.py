@@ -246,10 +246,6 @@ TEMPLATE = r"""<!DOCTYPE html>
   th { color:var(--label); font-weight:600; border-bottom:1px solid var(--ink); }
   td:first-child, th:first-child { text-align:left; }
   td.best { font-weight:700; }
-  td.db { position:relative; min-width:92px; padding:3px 6px; }
-  td.db .b { position:absolute; top:3px; bottom:3px; opacity:.85; }
-  td.db .z { position:absolute; top:0; bottom:0; width:1px; background:#222222; }
-  td.db .v { position:relative; padding:0 3px; background:rgba(255,255,255,.75); }
   .kpis { display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:4px 24px; margin-top:14px; }
   .map { flex:1 1 420px; max-width:560px; min-width:380px; }
   .mgtab { flex:1 1 380px; align-self:center; }
@@ -268,8 +264,7 @@ Modell − beobachtet. MAE: Summe der absoluten stündlichen Differenzen geteilt
 Modell minus Wochenmittel beobachtet. Hilfsvariablen: ob der Lastabwurf (4000 EUR/MWh, die einzige Schlupfvariable
 in solve_week.py) im Markt- oder Netzlauf gebraucht wurde; „nein“ heißt, die Woche ist ohne ihn lösbar.
 Änderung im Modell: erster Satz der Zusammenfassung in CHANGES.md des Laufs, ganzer Absatz beim Überfahren.
-Fett: bester der gewählten Läufe. Balken in den Zellen: Länge proportional zum Wert, je Spalte skaliert auf die
-gezeigten Zeilen; bei der Mitteldifferenz liegt die Null in der Zellmitte.</p>
+Fett: bester der gewählten Läufe.</p>
 <div id="scores"></div>
 <p class="note" style="margin-top:14px">Dieselben Kennzahlen als Balken, ein Balken je gewähltem Lauf in seiner Farbe
 (Name beim Überfahren), schwarz: beobachtet, wo es einen beobachteten Wert gibt. Wert fett: bester der gewählten Läufe.</p>
@@ -419,32 +414,16 @@ function scores() {
     const vs = rs.map(r => val(r,c)).filter(v => v !== null && v !== undefined);
     best[c] = how === "min" ? Math.min(...vs) : how === "max" ? Math.max(...vs) : Math.min(...vs.map(Math.abs));
   });
-  // data bars in the cells: length proportional to the value, scaled per column over the rows shown;
-  // a column with negative values gets its zero line in the middle
-  const mObs = (D.runs.find(r => r.weeks[week]) || {weeks:{}}).weeks[week]?.metrics || {};
-  const scale = {};
-  cols.forEach(([c]) => { const vs = rs.map(r => val(r,c));
-    if (c === "price_model_mean") vs.push(mObs.price_observed_mean);
-    if (c === "curtailment_model_gwh") vs.push(mObs.curtailment_observed_gwh);
-    const ok = vs.filter(v => v != null && !Number.isNaN(v));
-    scale[c] = {max: Math.max(1e-9, ...ok.map(Math.abs)), neg: ok.some(v => v < 0)}; });
-  const dbar = (c, v, txt, color, isBest) => {
-    if (v == null || Number.isNaN(v)) return `<td class="db">–</td>`;
-    const {max, neg} = scale[c], w = Math.abs(v) / max * (neg ? 50 : 100);
-    const left = neg ? (v < 0 ? 50 - w : 50) : 0;
-    return `<td class="db${isBest ? " best" : ""}"><span class="b" style="left:${left}%;width:${w}%;background:${color}"></span>` +
-      (neg ? `<span class="z" style="left:50%"></span>` : "") + `<span class="v">${txt}</span></td>`; };
   let h = `<table><tr><th>Lauf (EUR/MWh, GWh)</th>${cols.map(c => `<th>${c[1]}</th>`).join("")}<th>Hilfsvariablen</th><th class="commit">Änderung im Modell</th><th class="commit">Commit</th></tr>`;
   if (on.obs) {
     const m = (D.runs.find(r => r.weeks[week]) || {weeks:{}}).weeks[week].metrics;
     h += `<tr><td><span class="sw" style="background:${D.observedColor}"></span> Beobachtet</td>` +
-      cols.map(([c,,n]) => { const v = c==="price_model_mean" ? m.price_observed_mean : c==="curtailment_model_gwh" ? m.curtailment_observed_gwh : null;
-        return v == null ? `<td></td>` : dbar(c, v, fmt(v,n), D.observedColor, false); }).join("") + "<td></td><td></td><td></td></tr>";
+      cols.map(([c]) => `<td>${c==="price_model_mean" ? fmt(m.price_observed_mean) : c==="curtailment_model_gwh" ? fmt(m.curtailment_observed_gwh,0) : ""}</td>`).join("") + "<td></td><td></td><td></td></tr>";
   }
   rs.forEach(r => {
     h += `<tr><td><span class="sw" style="background:${r.color}"></span> ${r.label}</td>` + cols.map(([c,,n,how]) => {
       const v = val(r,c); const b = c in best && v !== null && (how==="abs" ? Math.abs(v) : v) === best[c];
-      return dbar(c, v, fmt(v,n), r.color, b); }).join("") + slack(r) +
+      return `<td class="${b?"best":""}">${fmt(v,n)}</td>`; }).join("") + slack(r) +
       `<td class="commit" title="${(r.change||"").replace(/"/g,"&quot;")}">${first(r.change||"")}</td><td class="commit">${r.commit}</td></tr>`;
   });
   document.getElementById("scores").innerHTML = h + "</table>";
