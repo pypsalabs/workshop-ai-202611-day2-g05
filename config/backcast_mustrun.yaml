@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Run "must-run": the monthly must-run of German thermal and biomass plants,
+# with biomass capped at its 2024 output band, on top of the run "NTC new"
+# (fuel and CO2 prices of the day, published trade limits with the 2024
+# schedule caps, no unit commitment), so the must-run is seen on its own.
+# Use after config/config.backcast.yaml:
+#   workshop/run_backcast.sh "must-run" config/backcast_mustrun.yaml
+backcast:
+  calibration_options:
+    trade_limits: true
+    schedule_limits: true
+    fuel_prices: true
+    mustrun: true
+    unit_commitment: false
+    res_bids: false
