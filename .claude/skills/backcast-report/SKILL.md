@@ -25,7 +25,8 @@ small commits), so the report points to it. The script
 
 1. runs `backcast_all` (both weeks, market and grid, scoring) with `--config backcast_label=... backcast_run_id=...`,
 2. writes the report with "Lauf: <name>" in the title of every figure,
-3. archives it to `workshop/reports/<date>_<HHMM>_<slug>/<monday>/` with `metrics.csv`, `predictions.csv`, plus
+3. archives it to `workshop/reports/<date>_<HHMM>_<slug>/` (figures of all weeks) with `<monday>/metrics.csv`,
+   `<monday>/predictions.csv`, `metrics_summary.csv`, plus
    `RUN.md` (who, when, commit, open changes, scores), `calibration.py` and `model.diff` if the model had
    uncommitted changes,
 4. commits only that folder, runs `git pull --rebase --autostash` and pushes.
@@ -60,27 +61,32 @@ archive or share it.
 
 ## Output
 
-`results/de-backcast-2025/backcast/weeks/<monday>/report/` (latest run, local only) and
-`workshop/reports/<date>_<HHMM>_<slug>/<monday>/` (every named run, in git). Scored days only, local time.
+`results/de-backcast-2025/backcast/report/` (latest run, local only) and
+`workshop/reports/<date>_<HHMM>_<slug>/` (every named run, in git). One figure per topic with all weeks one
+below the other; where observed data exists, model, observed and the difference model minus observed.
+Scored days only, local time. The numbers behind each figure are in a CSV of the same name (`week` column).
+Code: `scripts/backcast/report.py`.
 
-| Figure | Run | Content | CSV |
+| Figure | Run | Content | Observed |
 |---|---|---|---|
-| `market_price.png` | market | price DE-LU, model vs observed | (in `../predictions.csv`) |
-| `market_exchange.png` | market | net exports of DE-LU per neighbour, hourly and weekly | `market_exchange_mw.csv` |
-| `market_generation.png` | market | generation in Germany by technology group, with load | `market_generation_mw.csv` |
-| `market_res_map.png` | market | wind (on- and offshore) and solar energy per node | `market_res_per_node_gwh.csv` |
-| `market_merit_order.png` | market | German supply curve at the week's mean availability, load min/mean/max | `market_merit_order.csv` |
-| `grid_curtailment.png` | grid minus market | grid-caused curtailment by technology, daily vs observed, per node | `grid_curtailment_by_technology_mw.csv`, `grid_curtailment_per_node_gwh.csv` |
-| `grid_line_loading.png` | grid | mean loading and share of hours at the usable limit (s_nom x s_max_pu) | `grid_line_loading.csv` |
+| `market_price.png` | market | price DE-LU | `data/backcast/observed/` |
+| `market_exchange.png` | market | net exports of DE-LU per neighbour, hourly and weekly | Energy-Charts cbet |
+| `market_generation.png` | market | generation in Germany by technology group, with load | Energy-Charts public_power |
+| `market_res_map.png` | market | wind (on- and offshore) and solar energy per node, DE totals | Energy-Charts public_power (totals) |
+| `market_merit_order.png` | market | German supply curve at the week's mean availability, load min/mean/max | - |
+| `grid_curtailment.png` | grid minus market | grid-caused curtailment by technology, daily, per node (`grid_curtailment_hourly.csv`, `grid_curtailment_per_node.csv`) | `data/backcast/observed/` (total) |
+| `grid_line_loading.png` | grid | mean loading and share of hours at the usable limit (s_nom x s_max_pu) | - |
 
 Curtailment is defined as in `scripts/backcast/compute_metrics.py` (grid run minus market run, clipped at
 zero); per technology and per node the difference is taken before clipping.
 
 ## Comparison with observed data
 
-- In the repository (`data/backcast/observed/`) and drawn in the figures: price and total curtailment.
-- Allowed to fetch for the training weeks, not yet in the repository: generation per technology
-  (Energy-Charts / SMARD), cross-border flows or schedules (Energy-Charts / ENTSO-E), curtailment by
-  technology and TSO area (netztransparenz.de). Never for the test week 15 to 21 September 2025
+- In the repository and drawn in the figures: price and total curtailment (`data/backcast/observed/`);
+  generation per technology, load and cross-border schedules and physical flows of the training weeks
+  (`data/backcast/observed_extra/`, Energy-Charts, fetched with `scripts/backcast/fetch_observed_extra.py`,
+  which refuses the test week).
+- Allowed to fetch for the training weeks, not yet in the repository: curtailment by technology and TSO
+  area (netztransparenz.de). Never for the test week 15 to 21 September 2025
   (see AGENTS.md).
 - No public counterpart: generation per model node, line loading.
