@@ -72,6 +72,8 @@ rule solve_week:
         # read by workshop/calibration.py (cross-border trade limits, market run)
         ntc="data/backcast/ntc_2025.csv",
         maxnetpos="data/backcast/maxnetpos_2025.csv",
+        # read by workshop/calibration.py (must-run of German thermal and biomass plants)
+        mustrun="data/backcast/mustrun_2024.csv",
     output:
         network=BACKCAST_DIR + "weeks/{week}/solved_{variant}.nc",
     log:

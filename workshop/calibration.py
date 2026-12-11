@@ -82,6 +82,62 @@ def apply_thermal_unavailability(n: pypsa.Network) -> None:
         )
 
 
+# --- Must-run of German thermal and biomass plants -------------------------
+#
+# Some plants keep running when the price says switch off: CHP plants that
+# supply heat (hence the winter peak of hard coal and gas), inflexible lignite
+# units, system services, refineries' own supply, biomass with
+# price-independent support. Without a lower bound the model switches them
+# all off in every cheap hour.
+#
+# Per calendar month: the mean German output of each technology in the
+# cheapest 5 % of hours of that month in 2024 (data/backcast/mustrun_2024.csv,
+# made by workshop/build_mustrun.py from Energy-Charts). Applied as a lower
+# bound p >= p_min_pu(t) * p_nom, with p_min_pu(t) = must-run GW / German
+# p_nom of the technology, the same share for every block, in both variants.
+# Never above the block's p_max_pu (outages).
+#
+# Only 2024 data, so the rule holds for any week of 2025 and uses no observed
+# outcome of 2025. Fixed GW, not shares of the 2024 fleet: what stays online
+# is set by heat demand and specific plants rather than by installed capacity.
+# Germany only: the data is German. Gas goes to CCGT only; OCGT are peakers,
+# and gas CHP is in the CCGT blocks of the model.
+#
+# In reality the must-run sits in specific plants (CHP mostly in cities); here
+# it is spread over all blocks in proportion to p_nom. That matters for where
+# the grid run curtails, not for the market run.
+
+MUSTRUN = True
+MUSTRUN_TABLE = "data/backcast/mustrun_2024.csv"
+MUSTRUN_CARRIERS = {  # column of the table -> model carrier
+    "lignite_gw": "lignite",
+    "coal_gw": "coal",
+    "gas_gw": "CCGT",
+    "oil_gw": "oil",
+    "biomass_gw": "biomass",
+}
+
+
+def apply_mustrun(n: pypsa.Network) -> None:
+    """Lower bound on German thermal and biomass output from the monthly must-run of 2024."""
+    table = pd.read_csv(Path(MUSTRUN_TABLE), index_col="month")
+    local = n.snapshots.tz_localize("UTC").tz_convert("Europe/Berlin")
+    de = n.generators.bus.map(n.buses.country) == "DE"
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
+    bounds = []
+    for column, carrier in MUSTRUN_CARRIERS.items():
+        gens = n.generators.index[de & (n.generators.carrier == carrier)]
+        p_nom = n.generators.loc[gens, "p_nom"].sum()
+        if p_nom <= 0:
+            continue
+        share = pd.Series(table.loc[local.month, column].to_numpy() * 1e3 / p_nom, index=n.snapshots)
+        bounds.append(p_max_pu[gens].clip(upper=share, axis=0))
+    if bounds:
+        bounds = pd.concat(bounds, axis=1)
+        old = n.generators_t.p_min_pu.drop(columns=bounds.columns, errors="ignore")
+        n.generators_t.p_min_pu = pd.concat([old, bounds], axis=1)
+
+
 # --- Nordic boundary nodes (Norway and Sweden) ------------------------------
 #
 # The model ends at the nine land neighbours. Norway and Sweden are added as
@@ -470,6 +526,8 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
         The full workflow configuration.
     """
     apply_thermal_unavailability(n)
+    if MUSTRUN:
+        apply_mustrun(n)  # after the outages: never above p_max_pu
     add_nordic_boundary(n)
     apply_wind_correction(n, config)
     if variant == "market":
