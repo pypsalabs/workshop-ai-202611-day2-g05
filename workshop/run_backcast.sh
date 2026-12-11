@@ -9,7 +9,7 @@
 #
 # 1. solves both weeks (market and grid) and scores them (backcast_all),
 # 2. writes the report with the run name in every figure,
-# 3. archives it to workshop/reports/<date>_<name>/ together with what the model looked like
+# 3. archives it to its own folder workshop/reports/<date>_<time>_<name>/ together with what the model looked like
 #    (commit, changed files, diff of the model code),
 # 4. commits only that folder and pushes it (git pull --rebase first).
 #
@@ -24,12 +24,13 @@ if [ $# -lt 1 ] || [ -z "$1" ]; then
 fi
 label="$1"
 shift
-slug=$(printf '%s' "$label" | iconv -f utf-8 -t ascii//TRANSLIT 2>/dev/null | tr '[:upper:]' '[:lower:]' \
+slug=$(printf '%s' "$label" | sed 's/ä/ae/g; s/ö/oe/g; s/ü/ue/g; s/Ä/Ae/g; s/Ö/Oe/g; s/Ü/Ue/g; s/ß/ss/g' | iconv -f utf-8 -t ascii//TRANSLIT 2>/dev/null | tr '[:upper:]' '[:lower:]' \
     | sed -E 's/[^a-z0-9]+/-/g; s/^-+|-+$//g' | cut -c1-60)
-run_id="$(date +%Y-%m-%d)_${slug}"
+started=$(date '+%Y-%m-%d %H:%M')
+run_id="$(date -d "$started" +%Y-%m-%d_%H%M)_${slug}"  # one folder per run: date, time, name
 out="workshop/reports/${run_id}"
 if [ -e "$out" ]; then
-    echo "$out exists already. Choose another name for this run." >&2
+    echo "$out exists already (same name in the same minute). Wait a minute or choose another name." >&2
     exit 1
 fi
 
@@ -45,7 +46,7 @@ model_paths=(workshop/calibration.py config rules scripts data/custom_extra_func
 {
     echo "# Lauf: ${label}"
     echo
-    echo "- Datum: $(date '+%Y-%m-%d %H:%M')"
+    echo "- Gestartet: ${started}"
     echo "- Von: $(git config user.name || echo unbekannt)"
     echo "- Commit: $(git rev-parse --short HEAD) $(git log -1 --format=%s)"
     echo "- Config-Dateien: ${configs[*]}"

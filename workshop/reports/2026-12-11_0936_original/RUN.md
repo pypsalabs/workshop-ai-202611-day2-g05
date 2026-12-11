@@ -1,6 +1,6 @@
 # Lauf: original
 
-- Datum: 2026-12-11 09:36
+- Gestartet: 2026-12-11 09:36
 - Von: u09
 - Commit: d29ec44 Show the key scores as a table in RUN.md of each run
 - Config-Dateien: config/config.backcast.yaml

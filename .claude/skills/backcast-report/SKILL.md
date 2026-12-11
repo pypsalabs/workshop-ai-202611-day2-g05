@@ -25,12 +25,13 @@ small commits), so the report points to it. The script
 
 1. runs `backcast_all` (both weeks, market and grid, scoring) with `--config backcast_label=... backcast_run_id=...`,
 2. writes the report with "Lauf: <name>" in the title of every figure,
-3. archives it to `workshop/reports/<date>_<slug>/<monday>/` with `metrics.csv`, `predictions.csv`, plus
+3. archives it to `workshop/reports/<date>_<HHMM>_<slug>/<monday>/` with `metrics.csv`, `predictions.csv`, plus
    `RUN.md` (who, when, commit, open changes, scores), `calibration.py` and `model.diff` if the model had
    uncommitted changes,
 4. commits only that folder, runs `git pull --rebase --autostash` and pushes.
 
-It refuses a run id that exists already: pick another name. Both group members use the same script, so all
+Every run gets its own folder (date, start time, name), so no report is overwritten; the same name can be
+used again later. Both group members use the same script, so all
 runs of the group end up in `workshop/reports/`; `workshop/reports/*/metrics_summary.csv` compares them.
 The first run, `..._original`, is the unchanged baseline.
 
@@ -43,7 +44,7 @@ archive or share it.
 ## Output
 
 `results/de-backcast-2025/backcast/weeks/<monday>/report/` (latest run, local only) and
-`workshop/reports/<date>_<slug>/<monday>/` (every named run, in git). Scored days only, local time.
+`workshop/reports/<date>_<HHMM>_<slug>/<monday>/` (every named run, in git). Scored days only, local time.
 
 | Figure | Run | Content | CSV |
 |---|---|---|---|
