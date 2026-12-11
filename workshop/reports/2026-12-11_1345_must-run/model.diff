@@ -1,0 +1,76 @@
+diff --git a/config/config.backcast.yaml b/config/config.backcast.yaml
+index 143c19f..d5fc3f0 100644
+--- a/config/config.backcast.yaml
++++ b/config/config.backcast.yaml
+@@ -110,6 +110,8 @@ backcast:
+     res_bids: false          # German wind and solar offer below zero, in tranches by support scheme
+     unit_commitment: false   # thermal blocks: minimum load, up/down times, ramps, start-up/shut-down costs (linearised)
+   calibration: workshop/calibration.py # calibrate(n, variant, config), applied before each solve
++  flow_based: false          # Core flow-based domain in the market run (workshop/flowbased.py); on: config/config.flowbased.yaml
++  flow_based_table: data/backcast/flowbased_core_2025.csv.gz # presolved CNECs, workshop/build_flowbased.py
+   observed_dir: data/backcast/observed
+   fleet_reference: data/backcast/fleet_2025_reference.csv
+   # GW per country and technology group (groups: scripts/backcast/common.py).
+diff --git a/data/custom_extra_functionality.py b/data/custom_extra_functionality.py
+index 0be2523..1e4cec8 100644
+--- a/data/custom_extra_functionality.py
++++ b/data/custom_extra_functionality.py
+@@ -66,4 +66,22 @@ def custom_extra_functionality(n, snapshots, snakemake):
+         solver_dir.mkdir(parents=True, exist_ok=True)
+         m._solver_dir = solver_dir
+ 
++    # Core flow-based domain in the market run, if switched on
++    # (backcast: flow_based: true, see workshop/flowbased.py).
++    if snakemake is not None and snakemake.input.get("flow_based"):
++        if snakemake.wildcards.variant == "market":
++            flowbased = _load_workshop_module("flowbased")
++            flowbased.add_flow_based_constraints(n, snapshots, snakemake.input.flow_based)
++
+     # Your own constraints go here, e.g. m.add_constraints(...).
++
++
++def _load_workshop_module(name):
++    """Import workshop/<name>.py (the workshop folder is not a package)."""
++    import importlib.util
++
++    path = Path(__file__).resolve().parent.parent / "workshop" / f"{name}.py"
++    spec = importlib.util.spec_from_file_location(name, path)
++    module = importlib.util.module_from_spec(spec)
++    spec.loader.exec_module(module)
++    return module
+diff --git a/rules/backcast.smk b/rules/backcast.smk
+index 80e3a81..8a0ab03 100644
+--- a/rules/backcast.smk
++++ b/rules/backcast.smk
+@@ -31,6 +31,13 @@ wildcard_constraints:
+     variant="grid|market",
+ 
+ 
++def backcast_flow_based(w):
++    """Core flow-based domain, only for the market run and only if switched on (backcast: flow_based)."""
++    if w.variant == "market" and config_provider("backcast", "flow_based", default=False)(w):
++        return config_provider("backcast", "flow_based_table")(w)
++    return []
++
++
+ def backcast_observed(w):
+     """Observed series of a week, if there is one (the test week has none for participants)."""
+     fn = f"{config_provider('backcast', 'observed_dir')(w)}/{w.week}.csv"
+@@ -77,6 +84,8 @@ rule solve_week:
+         mustrun="data/backcast/mustrun_2024.csv",
+         # read by workshop/calibration.py (fuel and CO2 prices of the day)
+         fuel_prices="data/backcast/fuel_prices_2025.csv",
++        # read by workshop/flowbased.py via data/custom_extra_functionality.py (market run, if switched on)
++        flow_based=backcast_flow_based,
+     output:
+         network=BACKCAST_DIR + "weeks/{week}/solved_{variant}.nc",
+     log:
+@@ -95,6 +104,8 @@ rule solve_week:
+         solving=config_provider("solving"),
+         # switches read by workshop/calibration.py; listed so a change reruns the solves
+         calibration_options=config_provider("backcast", "calibration_options", default={}),
++        # switching flow-based on or off reruns the market solves
++        flow_based=lambda w: bool(backcast_flow_based(w)),
+     message:
+         "Solving the week of {wildcards.week} ({wildcards.variant})"
+     script:
