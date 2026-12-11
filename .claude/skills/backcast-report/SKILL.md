@@ -59,6 +59,14 @@ After every run, always:
 A plain `snakemake backcast_all` still writes the report to `results/` (label "ohne Namen") but does not
 archive or share it.
 
+## Interactive comparison of all runs
+
+`workshop/reports/index.html` shows every archived run in one page (plotly): scores table, price, curtailment,
+generation, exchange, merit order and line loading. Runs and the observed data can be switched on and off, the
+week chosen; all charts follow. It is generated locally from the CSV files in the run folders, not committed
+(no merge conflicts): `run_backcast.sh` rebuilds it after every run, otherwise after `git pull` run
+`pixi run python workshop/report_html.py`. Needs internet in the browser (plotly.js and font from a CDN).
+
 ## Output
 
 `results/de-backcast-2025/backcast/report/` (latest run, local only) and

@@ -12,7 +12,9 @@
 # 3. archives it to its own folder workshop/reports/<date>_<time>_<name>/ together with what the model looked like
 #    (commit, changed files, diff of the model code), with CHANGES.md and changes.png comparing it
 #    to the previous run and the original (workshop/compare_runs.py),
-# 4. commits only that folder and pushes it (git pull --rebase first).
+# 4. commits only that folder and pushes it (git pull --rebase first),
+# 5. redraws workshop/reports/index.html, the interactive comparison of all runs (workshop/report_html.py;
+#    generated locally, not in git).
 #
 # Commit your model change before the run, so the report points to it.
 
@@ -82,5 +84,8 @@ git add "$out"
 git commit -q -m "Report of run: ${label}" -- "$out"
 git pull --rebase --autostash -q
 git push -q
+# Interactive comparison of all runs, incl. those just pulled (local only, not in git)
+pixi run -q python workshop/report_html.py || echo "report_html.py failed, index.html not updated" >&2
 echo
 echo "Report of run '${label}' in ${out}/ (committed and pushed)."
+echo "All runs to compare: workshop/reports/index.html"
