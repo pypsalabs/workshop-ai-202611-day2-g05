@@ -63,9 +63,9 @@ archive or share it.
 
 `workshop/reports/index.html` shows every archived run in one page (plotly): scores table, price, curtailment,
 generation, exchange, merit order and line loading. Runs and the observed data can be switched on and off, the
-week chosen; all charts follow. It is generated locally from the CSV files in the run folders, not committed
-(no merge conflicts): `run_backcast.sh` rebuilds it after every run, otherwise after `git pull` run
-`pixi run python workshop/report_html.py`. Needs internet in the browser (plotly.js and font from a CDN).
+week chosen; all charts follow. It is generated from the CSV files in the run folders and committed: `run_backcast.sh`
+redraws it after every run (after the pull, so it has all runs) and pushes it as a separate commit. On a
+merge conflict in it, do not merge by hand: `pixi run python workshop/report_html.py`, add, continue. Needs internet in the browser (plotly.js and font from a CDN).
 
 ## Output
 

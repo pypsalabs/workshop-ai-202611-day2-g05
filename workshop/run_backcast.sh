@@ -14,7 +14,7 @@
 #    to the previous run and the original (workshop/compare_runs.py),
 # 4. commits only that folder and pushes it (git pull --rebase first),
 # 5. redraws workshop/reports/index.html, the interactive comparison of all runs (workshop/report_html.py;
-#    generated locally, not in git).
+#    committed and pushed separately, redrawn after the pull so it always has all runs).
 #
 # Commit your model change before the run, so the report points to it.
 
@@ -84,8 +84,21 @@ git add "$out"
 git commit -q -m "Report of run: ${label}" -- "$out"
 git pull --rebase --autostash -q
 git push -q
-# Interactive comparison of all runs, incl. those just pulled (local only, not in git)
-pixi run -q python workshop/report_html.py || echo "report_html.py failed, index.html not updated" >&2
+# Interactive comparison of all runs, incl. those just pulled, shared in git as its own commit.
+# index.html is generated: on a conflict keep ours (-X theirs while rebasing), then redraw from all runs.
+page=workshop/reports/index.html
+if pixi run -q python workshop/report_html.py; then
+    git add "$page"
+    if ! git diff --cached --quiet -- "$page"; then
+        git commit -q -m "Comparison page with run: ${label}" -- "$page"
+        git pull --rebase --autostash -q -X theirs
+        pixi run -q python workshop/report_html.py
+        git commit -q --amend --no-edit -- "$page"
+        git push -q || echo "Push of ${page} failed; run: git pull --rebase && git push" >&2
+    fi
+else
+    echo "report_html.py failed, ${page} not updated" >&2
+fi
 echo
 echo "Report of run '${label}' in ${out}/ (committed and pushed)."
 echo "All runs to compare: workshop/reports/index.html"

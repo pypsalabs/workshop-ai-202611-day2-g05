@@ -101,4 +101,4 @@ doc/img/intro-workflow.svg
 # pixi environments
 .pixi/*
 !.pixi/config.toml
-workshop/reports/index.html
+!workshop/reports/index.html
