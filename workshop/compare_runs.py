@@ -168,7 +168,8 @@ def write_markdown(cur, prev, orig, commits):
 def draw_trade_table(fig, trade, y):
     """German borders, GW: before and after per week, export and import. Returns the y below it."""
     weeks = list(dict.fromkeys(trade.week))
-    de = trade[trade["from"] == "DE"]
+    de = trade[(trade["from"] == "DE") & (trade.source != "maxNetPos")]
+    np_limit = trade[(trade["from"] == "DE") & (trade.source == "maxNetPos")].set_index("week")
     fig.text(0.05, y, "Trade capacity of DE-LU, GW (market run)", fontsize=13.5, fontweight="bold",
              color=st.TEXT, va="top")
     y -= 0.04
@@ -206,9 +207,22 @@ def draw_trade_table(fig, trade, y):
         for k, (x, v) in enumerate(zip(xs, vals)):
             fig.text(x, y, f"{v / 1e3:.1f}", fontsize=9.5, va="top", ha="right",
                      color=st.TICK if k == 0 else st.TEXT, fontweight="normal" if k == 0 else "bold")
+    if not np_limit.empty:  # limit on the sum of the Core borders
+        y -= 0.0225
+        fig.text(0.05, y, "Core NP", fontsize=9.5, color=st.TEXT, va="top")
+        for xs, col in ((x_exp, "export"), (x_imp, "import")):
+            vals = [np_limit[f"before_{col}"].iloc[0]] + [np_limit.at[w, f"after_{col}"] for w in weeks]
+            for k, (x, v) in enumerate(zip(xs, vals)):
+                fig.text(x, y, f"{v / 1e3:.1f}", fontsize=9.5, va="top", ha="right",
+                         color=st.TICK if k == 0 else st.TEXT, fontweight="normal" if k == 0 else "bold")
     y -= 0.027
     note = "before: lines × s_max_pu + DC links; after: published limits, weekly mean"
-    if nodata:
+    if not np_limit.empty:
+        note = ("before: lines × s_max_pu + DC links; after: maxBex / NTC, weekly mean\n"
+                "Core NP: limit on the German Core net position (maxNetPos)")
+    if nodata and not np_limit.empty:
+        note += "; * no data, lines kept"
+    elif nodata:
         note += "\n* no published data, lines kept; sum without these borders"
     fig.text(0.05, y, note, fontsize=8, color=st.FAINT, va="top", linespacing=1.3)
     return y - 0.022 * (note.count("\n") + 1)

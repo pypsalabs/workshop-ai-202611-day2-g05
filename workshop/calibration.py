@@ -198,15 +198,26 @@ def add_nordic_boundary(n: pypsa.Network) -> None:
 # by workshop/build_ntc.py from the JAO Publication Tool):
 #
 # - Core borders (flow-based, e.g. DE-NL, DE-FR, DE-AT, DE-PL, DE-CZ, BE-NL):
-#   maxBex, the largest exchange the flow-based domain allows on its own.
-#   Several borders at their maxBex at once can exceed the real domain, so
-#   this is an upper bound.
+#   maxBex, the largest exchange the flow-based domain allows on this border
+#   when all other exchanges are zero. On its own an upper bound: several
+#   borders at their maxBex at once exceed the real domain. Hence:
+# - Net position of DE-LU in Core: limited to the range the flow-based domain
+#   allows (maxNetPos, data/backcast/maxnetpos_2025.csv). All Core links of
+#   DE-LU end at one hub bus, joined to the zone by a single link with this
+#   range. So the sum of German Core exchanges is limited, each border by its
+#   maxBex. maxNetPos too is the outer edge of the domain (other zones adjust
+#   in its favour), but far tighter on the sum than the maxBex values.
+# - ALEGrO (BE-DE, DC) is a zone of its own in Core (ALBE, ALDE); its link
+#   gets their net position range and stays outside the hub, as the DE net
+#   position in maxNetPos excludes it.
 # - Hansa and Nordic borders (DE-DK1, DE-DK2, DE-NO2, DE-SE4, NL-DK1, NL-NO2,
 #   PL-SE4, DK1-NO2, DK1-SE3, DK1-DK2, DK2-SE4): NTC or maxBex as published.
+#   Not part of the Core net position, so not at the hub.
 #
 # The values are known before the auction (D-1), so the rule uses no outcome
 # and holds for any week of 2025, the test week included. Borders without
-# data (the Swiss borders, sold in explicit auctions) keep their lines.
+# data (the Swiss borders, sold in explicit auctions) keep their lines. Only
+# the German net position is limited; the neighbours' are not.
 #
 # Several branches on one border share its capacity in proportion to their
 # rating, so the flow enters the neighbour where it did before. The links are
@@ -214,9 +225,13 @@ def add_nordic_boundary(n: pypsa.Network) -> None:
 # is left alone: physical lines with their thermal limits.
 #
 # Carrier "DC", because the report counts DC links as cross-border exchange.
+# The hub bus has country DE, so its link to the zone is no exchange there.
 
 NTC_TABLE = "data/backcast/ntc_2025.csv"
+NETPOS_TABLE = "data/backcast/maxnetpos_2025.csv"
 DK2_MIN_LON = 11.0  # buses east of the Great Belt are in DK2
+CORE_ZONES = {"DE", "NL", "BE", "FR", "AT", "CZ", "PL"}  # Core zones in the model
+CORE_HUB = "DE Core hub"
 
 
 def bidding_zone(n: pypsa.Network) -> pd.Series:
@@ -230,10 +245,28 @@ def bidding_zone(n: pypsa.Network) -> pd.Series:
     return zone
 
 
+def _trade_link(n, name, bus0, bus1, fwd, back, share=1.0):
+    """Lossless link, bus0 -> bus1 up to share * fwd(t), back up to share * back(t)."""
+    peak = max(fwd.abs().max(), back.abs().max(), 1.0)
+    n.add(
+        "Link",
+        name,
+        bus0=bus0,
+        bus1=bus1,
+        carrier="DC",
+        p_nom=share * peak,
+        p_max_pu=fwd / peak,
+        p_min_pu=-back / peak,
+        efficiency=1.0,
+    )
+
+
 def apply_trade_limits(n: pypsa.Network) -> None:
     """Replace branches between bidding zones by links with the published limits."""
     table = pd.read_csv(Path(NTC_TABLE), index_col=0, parse_dates=True)
     table = table.reindex(n.snapshots).ffill().bfill()
+    netpos = pd.read_csv(Path(NETPOS_TABLE), index_col=0, parse_dates=True)
+    netpos = netpos.reindex(n.snapshots).ffill().bfill()
     zone = bidding_zone(n)
 
     branches = []
@@ -248,28 +281,34 @@ def apply_trade_limits(n: pypsa.Network) -> None:
     branches = pd.DataFrame(branches, columns=["component", "name", "zone0", "zone1", "rating"])
     branches["border"] = [tuple(sorted(z)) for z in zip(branches.zone0, branches.zone1)]
 
+    at_hub = []  # (link, end of DE-LU: "bus0" or "bus1")
     for (a, b), group in branches.groupby("border"):
         ab, ba = f"{a}_{b}", f"{b}_{a}"
         if ab not in table or ba not in table or table[[ab, ba]].isna().any().any():
             print(f"Trade limits: no data for {a}-{b}, its branches are kept.")
             continue
-        peak = max(table[ab].max(), table[ba].max(), 1.0)
+        alegro = (group.component == "Link") if (a, b) == ("BE", "DE") else pd.Series(False, group.index)
+        ac = group[~alegro]
         for row in group.itertuples():
             static = n.static(row.component).loc[row.name]
             bus_a, bus_b = (static.bus0, static.bus1) if row.zone0 == a else (static.bus1, static.bus0)
-            share = row.rating / group.rating.sum()
-            n.add(
-                "Link",
-                f"{row.name} NTC",
-                bus0=bus_a,
-                bus1=bus_b,
-                carrier="DC",
-                p_nom=share * peak,
-                p_max_pu=table[ab] / peak,
-                p_min_pu=-table[ba] / peak,
-                efficiency=1.0,
-            )
+            if alegro[row.Index]:  # BE -> DE up to maxALBE, DE -> BE up to maxALDE
+                _trade_link(n, f"{row.name} NTC", bus_a, bus_b, netpos["maxALBE"], netpos["maxALDE"])
+            else:
+                share = row.rating / ac.rating.sum()
+                _trade_link(n, f"{row.name} NTC", bus_a, bus_b, table[ab], table[ba], share)
+                if {a, b} <= CORE_ZONES and "DE" in (a, b):
+                    at_hub.append((f"{row.name} NTC", "bus0" if a == "DE" else "bus1"))
             n.remove(row.component, row.name)
+
+    if at_hub:
+        de = zone.index[zone == "DE"][0]
+        n.add("Carrier", "trade hub", nice_name="Trade hub")
+        n.add("Bus", CORE_HUB, x=n.buses.at[de, "x"], y=n.buses.at[de, "y"], country="DE", carrier="trade hub")
+        for link, end in at_hub:
+            n.links.at[link, end] = CORE_HUB
+        # export positive: maxDE >= net position of DE-LU in Core >= minDE
+        _trade_link(n, "DE Core net position", de, CORE_HUB, netpos["maxDE"], -netpos["minDE"])
 
 
 # --- German wind: capacity, location and availability ----------------------
