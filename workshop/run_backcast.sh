@@ -34,7 +34,9 @@ if [ -e "$out" ]; then
 fi
 
 configs=(config/config.backcast.yaml "$@")
-pixi run snakemake backcast_all -c4 \
+# Name the archive as a target too (Snakemake does not always schedule it through backcast_all alone)
+# and always redraw the report, so the figures carry this run's name.
+pixi run snakemake backcast_all "$out" -c4 --forcerun backcast_report backcast_archive \
     --config "backcast_label=${label}" "backcast_run_id=${run_id}" \
     --configfile "${configs[@]}"
 
