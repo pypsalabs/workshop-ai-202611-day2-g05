@@ -190,6 +190,88 @@ def add_nordic_boundary(n: pypsa.Network) -> None:
             )
 
 
+# --- Cross-border trade limits of the day-ahead market ---------------------
+#
+# In the market run, every line and DC link between two bidding zones is
+# replaced by a link limited to the trade capacity published for the
+# day-ahead auction, per hour and direction (data/backcast/ntc_2025.csv, made
+# by workshop/build_ntc.py from the JAO Publication Tool):
+#
+# - Core borders (flow-based, e.g. DE-NL, DE-FR, DE-AT, DE-PL, DE-CZ, BE-NL):
+#   maxBex, the largest exchange the flow-based domain allows on its own.
+#   Several borders at their maxBex at once can exceed the real domain, so
+#   this is an upper bound.
+# - Hansa and Nordic borders (DE-DK1, DE-DK2, DE-NO2, DE-SE4, NL-DK1, NL-NO2,
+#   PL-SE4, DK1-NO2, DK1-SE3, DK1-DK2, DK2-SE4): NTC or maxBex as published.
+#
+# The values are known before the auction (D-1), so the rule uses no outcome
+# and holds for any week of 2025, the test week included. Borders without
+# data (the Swiss borders, sold in explicit auctions) keep their lines.
+#
+# Several branches on one border share its capacity in proportion to their
+# rating, so the flow enters the neighbour where it did before. The links are
+# lossless and without Kirchhoff's law, as trade between zones. The grid run
+# is left alone: physical lines with their thermal limits.
+#
+# Carrier "DC", because the report counts DC links as cross-border exchange.
+
+NTC_TABLE = "data/backcast/ntc_2025.csv"
+DK2_MIN_LON = 11.0  # buses east of the Great Belt are in DK2
+
+
+def bidding_zone(n: pypsa.Network) -> pd.Series:
+    """Bidding zone of every AC bus, named as in the JAO tables."""
+    buses = n.buses[n.buses.carrier == "AC"]
+    zone = buses.country.replace({"LU": "DE"})  # DE-LU is one zone
+    dk = buses.country == "DK"
+    zone[dk] = np.where(buses.x[dk] >= DK2_MIN_LON, "DK2", "DK1")
+    nordic = buses.index.intersection(list(NORDIC_NODES))
+    zone[nordic] = nordic
+    return zone
+
+
+def apply_trade_limits(n: pypsa.Network) -> None:
+    """Replace branches between bidding zones by links with the published limits."""
+    table = pd.read_csv(Path(NTC_TABLE), index_col=0, parse_dates=True)
+    table = table.reindex(n.snapshots).ffill().bfill()
+    zone = bidding_zone(n)
+
+    branches = []
+    for c, attr in (("Line", "s_nom"), ("Link", "p_nom")):
+        df = n.static(c)
+        df = df[df.bus0.isin(zone.index) & df.bus1.isin(zone.index)]
+        if c == "Link":
+            df = df[df.carrier == "DC"]
+        z0, z1 = df.bus0.map(zone), df.bus1.map(zone)
+        for name in df.index[z0 != z1]:
+            branches.append((c, name, z0[name], z1[name], df.at[name, attr]))
+    branches = pd.DataFrame(branches, columns=["component", "name", "zone0", "zone1", "rating"])
+    branches["border"] = [tuple(sorted(z)) for z in zip(branches.zone0, branches.zone1)]
+
+    for (a, b), group in branches.groupby("border"):
+        ab, ba = f"{a}_{b}", f"{b}_{a}"
+        if ab not in table or ba not in table or table[[ab, ba]].isna().any().any():
+            print(f"Trade limits: no data for {a}-{b}, its branches are kept.")
+            continue
+        peak = max(table[ab].max(), table[ba].max(), 1.0)
+        for row in group.itertuples():
+            static = n.static(row.component).loc[row.name]
+            bus_a, bus_b = (static.bus0, static.bus1) if row.zone0 == a else (static.bus1, static.bus0)
+            share = row.rating / group.rating.sum()
+            n.add(
+                "Link",
+                f"{row.name} NTC",
+                bus0=bus_a,
+                bus1=bus_b,
+                carrier="DC",
+                p_nom=share * peak,
+                p_max_pu=table[ab] / peak,
+                p_min_pu=-table[ba] / peak,
+                efficiency=1.0,
+            )
+            n.remove(row.component, row.name)
+
+
 # --- German wind: capacity, location and availability ----------------------
 #
 # 1. Capacity: German onshore and offshore p_nom set to the installed capacity
@@ -351,6 +433,8 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     apply_thermal_unavailability(n)
     add_nordic_boundary(n)
     apply_wind_correction(n, config)
+    if variant == "market":
+        apply_trade_limits(n)
 
     # Examples (remove the comment sign to try one):
     #
