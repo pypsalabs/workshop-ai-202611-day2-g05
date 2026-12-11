@@ -1,12 +1,13 @@
 # Run "Gebote Wind und PV": German wind and solar offer below zero, in tranches by
 # support scheme (fixed tariff, market premium old/new, other direct marketing), on
 # top of the run "Brennstoffpreise 2025" (trade limits with maxNetPos, fuel and CO2
-# prices of the day), without must-run and unit commitment. Use after
+# prices of the day), without must-run, unit commitment and the 2024 schedule caps. Use after
 # config/config.backcast.yaml:
 #   workshop/run_backcast.sh "Gebote Wind und PV" config/backcast_res_bids_on_fuel_prices.yaml
 backcast:
   calibration_options:
     trade_limits: true
+    schedule_limits: false
     fuel_prices: true
     mustrun: false
     unit_commitment: false

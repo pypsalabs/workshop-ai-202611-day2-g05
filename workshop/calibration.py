@@ -418,8 +418,12 @@ def _schedule_limits(n: pypsa.Network) -> pd.DataFrame:
     return pd.DataFrame(t.loc[local.month].to_numpy(), index=n.snapshots, columns=t.columns)
 
 
-def apply_trade_limits(n: pypsa.Network) -> None:
-    """Replace branches between bidding zones by links with the published limits."""
+def apply_trade_limits(n: pypsa.Network, schedule_limits: bool = True) -> None:
+    """Replace branches between bidding zones by links with the published limits.
+
+    schedule_limits: also cap the German Core and Swiss borders at their 2024 schedule level
+    (calibration_options: schedule_limits).
+    """
     table = pd.read_csv(Path(NTC_TABLE), index_col=0, parse_dates=True)
     table = table.reindex(n.snapshots).ffill().bfill()
     netpos = pd.read_csv(Path(NETPOS_TABLE), index_col=0, parse_dates=True)
@@ -443,7 +447,7 @@ def apply_trade_limits(n: pypsa.Network) -> None:
     for (a, b), group in branches.groupby("border"):
         ab, ba = f"{a}_{b}", f"{b}_{a}"
         published = ab in table and ba in table and not table[[ab, ba]].isna().any().any()
-        capped = "DE" in (a, b) and ({a, b} - {"DE"}) <= SCHEDULE_NEIGHBOURS
+        capped = schedule_limits and "DE" in (a, b) and ({a, b} - {"DE"}) <= SCHEDULE_NEIGHBOURS
         if not (published or capped):
             print(f"Trade limits: no data for {a}-{b}, its branches are kept.")
             continue
@@ -933,7 +937,8 @@ def apply_unit_commitment(n: pypsa.Network) -> None:
 
 def calibration_options(config: dict) -> dict:
     """Switches in backcast: calibration_options of the config (default: as in config.backcast.yaml)."""
-    defaults = {"trade_limits": True, "unit_commitment": False, "fuel_prices": True, "mustrun": MUSTRUN, "res_bids": False}
+    defaults = {"trade_limits": True, "unit_commitment": False, "fuel_prices": True, "mustrun": MUSTRUN, "res_bids": False,
+                "schedule_limits": True}
     return defaults | (config.get("backcast", {}).get("calibration_options") or {})
 
 
@@ -966,7 +971,7 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     if options["res_bids"]:
         apply_res_bids(n)  # after the wind correction: splits the final capacity and availability
     if variant == "market" and options["trade_limits"]:
-        apply_trade_limits(n)
+        apply_trade_limits(n, schedule_limits=options["schedule_limits"])
     if options["unit_commitment"]:
         apply_unit_commitment(n)  # after the outages: minimum load follows availability
 
