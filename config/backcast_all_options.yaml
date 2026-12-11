@@ -1,0 +1,12 @@
+# Run "Alle Optionen": every switch of workshop/calibration.py on, unit commitment in its short
+# form (start-up/shut-down costs and minimum load, blocks >= 100 MW; UC_FULL = False).
+# Use after config/config.backcast.yaml:
+#   workshop/run_backcast.sh "Alle Optionen" config/backcast_all_options.yaml
+backcast:
+  calibration_options:
+    trade_limits: true
+    schedule_limits: true
+    mustrun: true
+    fuel_prices: true
+    res_bids: true
+    unit_commitment: true

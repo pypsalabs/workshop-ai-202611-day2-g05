@@ -267,17 +267,21 @@ def draw_uc_table(fig, uc, y):
         rows = uc[uc.carrier == carrier].set_index("week")
         r = rows.iloc[0]
         name = UC_NAMES.get(carrier, carrier) + ("*" if r.scope != "DE" else "")
-        vals = [name, f"{r.min_load_pu:.0%}", f"{r.min_up_h:.0f}/{r.min_down_h:.0f} h",
-                f"{r.ramp_pu_per_h:.0%}/h"] + [f"{rows.at[w, 'cycle_cost_eur_per_mw']:.0f}" for w in weeks]
+        updown = f"{r.min_up_h:.0f}/{r.min_down_h:.0f} h" if r.min_up_h or r.min_down_h else "–"
+        ramp = f"{r.ramp_pu_per_h:.0%}/h" if pd.notna(r.ramp_pu_per_h) else "–"
+        vals = [name, f"{r.min_load_pu:.0%}", updown, ramp] + [f"{rows.at[w, 'cycle_cost_eur_per_mw']:.0f}" for w in weeks]
         for (x, ha, _), v in zip(cols, vals):
             fig.text(x, y, v, fontsize=9.5, color=st.TEXT, va="top", ha=ha,
                      fontweight="bold" if x > 0.3 else "normal")
         y -= 0.0215
     y -= 0.008
-    note = ("min load, min down time, start-up fuel and wear: Schill, Pahle, Gambardella 2016,\n"
-            "DIW Discussion Paper 1540, Tab. 2; cycle = wear + fuel x (fuel + CO2 price),\n"
-            "half at start-up, half at shut-down. Min up time, ramps: PyPSA-Eur\n"
-            "unit_commitment.csv (IRENA 2019, Agora 2017). Linearised UC (Hua et al. 2017).")
+    note = ("min load, start-up fuel and wear: Schill, Pahle, Gambardella 2016, DIW Discussion\n"
+            "Paper 1540, Tab. 2; cycle = wear + fuel x (fuel + CO2 price of the model),\n"
+            "half at start-up, half at shut-down. Linearised UC (Hua et al. 2017), LP.")
+    if (uc.min_up_h == 0).all() and uc.ramp_pu_per_h.isna().all():
+        note += "\nShort form: no min up/down times, no ramps, blocks >= 100 MW only (solve time)."
+    else:
+        note += "\nMin up time, ramps: PyPSA-Eur unit_commitment.csv (IRENA 2019, Agora 2017)."
     if (uc.scope != "DE").any():
         note += "\n* no German blocks; mean over the neighbours"
     fig.text(0.05, y, note, fontsize=7.5, color=st.FAINT, va="top", linespacing=1.3)

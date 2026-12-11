@@ -851,11 +851,20 @@ def apply_res_bids(n: pypsa.Network) -> None:
 # starts and stops is the same, so the cost per cycle is unchanged, and with
 # equal costs PyPSA can add the tighter constraints of Hua et al.
 #
-# Minimum up time and hourly ramp limits are not in the paper; they come from
-# PyPSA-Eur's data/unit_commitment.csv (IRENA 2019, Flexibility in
-# conventional power plants; Agora Energiewende 2017, Flexibility in thermal
-# power plants). Oil, not in that file, gets no minimum up time and no ramp
-# limit (a gap, not a source). Ramps at start-up and shut-down are left free.
+# Kept short for solve time (UC_FULL = False, the default): only start-up and
+# shut-down costs and the minimum load, for blocks of at least UC_MIN_BLOCK_MW.
+# - Minimum up and down times and ramp limits are left out. They added sums
+#   over 8 to 10 hours per block and hour and made a week solve up to 15
+#   minutes instead of seconds. The start-up costs still make cycling costly.
+# - Blocks below 100 MW stay as before (no start-up costs, no minimum load):
+#   in the model 251 of 398 thermal blocks, mostly German OCGT and oil at
+#   single nodes, but only 2.6 % of the thermal capacity.
+# With UC_FULL = True: minimum down time from the paper, minimum up time and
+# hourly ramp limits from PyPSA-Eur's data/unit_commitment.csv (IRENA 2019,
+# Flexibility in conventional power plants; Agora Energiewende 2017,
+# Flexibility in thermal power plants), all block sizes. Oil, not in that
+# file, gets no minimum up time and no ramp limit (a gap, not a source).
+# Ramps at start-up and shut-down are left free in both cases.
 #
 # Minimum load applies to the available capacity: p_min_pu(t) = minimum load x
 # p_max_pu(t), so outages (above) do not force the online plants below their
@@ -868,6 +877,8 @@ def apply_res_bids(n: pypsa.Network) -> None:
 # committable. Nothing is fitted to the observed training weeks.
 
 UC_COUNTRIES = UNAVAILABILITY_COUNTRIES
+UC_FULL = False  # True: also minimum up/down times and ramp limits, all block sizes (slow)
+UC_MIN_BLOCK_MW = 100.0  # smaller blocks get no unit commitment (only when UC_FULL is False)
 
 # carrier: minimum load (p.u.), minimum offtime (h), start-up fuel cold start
 # (MWh_th/MW), share of it per start (warm/hot/cold), wear (EUR/MW per start)
@@ -911,6 +922,8 @@ def apply_unit_commitment(n: pypsa.Network) -> None:
     gens = n.generators.index[
         n.generators.carrier.isin(list(UC_DIW)) & country.isin(UC_COUNTRIES) & (n.generators.p_nom > 0)
     ].difference(mustrun_parts(n))  # the must-run parts stay on
+    if not UC_FULL:
+        gens = gens[n.generators.loc[gens, "p_nom"] >= UC_MIN_BLOCK_MW]
     if gens.empty:
         return
     g = n.generators.loc[gens]
@@ -920,11 +933,12 @@ def apply_unit_commitment(n: pypsa.Network) -> None:
     n.generators.loc[gens, "committable"] = True
     n.generators.loc[gens, "start_up_cost"] = 0.5 * cycle
     n.generators.loc[gens, "shut_down_cost"] = 0.5 * cycle
-    n.generators.loc[gens, "min_down_time"] = carrier.map({c: v[1] for c, v in UC_DIW.items()}).astype(int)
-    n.generators.loc[gens, "min_up_time"] = carrier.map({c: v[0] for c, v in UC_PYPSA.items()}).astype(int)
-    ramp = carrier.map({c: v[1] for c, v in UC_PYPSA.items()})
-    n.generators.loc[gens, "ramp_limit_up"] = ramp
-    n.generators.loc[gens, "ramp_limit_down"] = ramp
+    if UC_FULL:
+        n.generators.loc[gens, "min_down_time"] = carrier.map({c: v[1] for c, v in UC_DIW.items()}).astype(int)
+        n.generators.loc[gens, "min_up_time"] = carrier.map({c: v[0] for c, v in UC_PYPSA.items()}).astype(int)
+        ramp = carrier.map({c: v[1] for c, v in UC_PYPSA.items()})
+        n.generators.loc[gens, "ramp_limit_up"] = ramp
+        n.generators.loc[gens, "ramp_limit_down"] = ramp
     n.generators.loc[gens, "up_time_before"] = n.generators.loc[gens, "min_up_time"].clip(lower=1)
     n.generators.loc[gens, "down_time_before"] = 0
 
