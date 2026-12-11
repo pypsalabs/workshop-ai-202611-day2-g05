@@ -1,8 +1,8 @@
 # Lauf: original
 
-- Datum: 2026-12-11 09:30
+- Datum: 2026-12-11 09:36
 - Von: u09
-- Commit: f07db61 Name every model run and share its report in workshop/reports/
+- Commit: d29ec44 Show the key scores as a table in RUN.md of each run
 - Config-Dateien: config/config.backcast.yaml
 - Modell entspricht dem Commit (keine offenen Änderungen).
 
