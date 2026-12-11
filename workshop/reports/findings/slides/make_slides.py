@@ -6,9 +6,9 @@ Slides on what we found out about the baseline model: inputs, the two
 variants, the weeks, generator constraints, the thermal fleet, its merit
 order and how plants are aggregated.
 
-    pixi run python workshop/slides/make_slides.py
+    pixi run python workshop/reports/findings/slides/make_slides.py
 
-Writes workshop/slides/NN_*.png (300 dpi) and workshop/slides/findings.pdf.
+Writes workshop/reports/findings/slides/NN_*.png (300 dpi) and workshop/reports/findings/slides/findings.pdf.
 """
 
 import sys
@@ -25,7 +25,7 @@ ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "workshop/plots
 sys.path.insert(0, str(ROOT / "workshop/plotstyle"))
 import studystyle as st  # noqa: E402
 
-OUT = ROOT / "workshop/slides"
+OUT = ROOT / "workshop/reports/findings/slides"
 NETWORK = ROOT / "resources/de-backcast-2025/networks/backcast_2025.nc"
 PLANTS = ROOT / "resources/de-backcast-2025/powerplants.csv"
 COSTS = ROOT / "resources/de-backcast-2025/costs_2025_processed.csv"
