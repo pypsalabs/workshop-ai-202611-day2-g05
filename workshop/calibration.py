@@ -106,8 +106,16 @@ def apply_thermal_unavailability(n: pypsa.Network) -> None:
 # In reality the must-run sits in specific plants (CHP mostly in cities); here
 # it is spread over all blocks in proportion to p_nom. That matters for where
 # the grid run curtails, not for the market run.
+#
+# Biomass also gets an upper bound (BIOMASS_CAP): the 95th percentile of its
+# hourly output in the month of 2024. Real German biomass runs in a narrow band
+# at about half its installed capacity (January 2024: 4.1 to 4.8 GW of 9 GW):
+# biogas plants are often oversized for flexible operation, and their energy is
+# limited by the gas they produce. Without the cap the model runs all 9 GW at
+# its low marginal cost. With floor and cap, biomass moves only within the band.
 
 MUSTRUN = True  # default of the switch backcast: calibration_options: mustrun
+BIOMASS_CAP = True  # only applied together with the must-run
 MUSTRUN_TABLE = "data/backcast/mustrun_2024.csv"
 MUSTRUN_CARRIERS = {  # column of the table -> model carrier
     "lignite_gw": "lignite",
@@ -118,11 +126,28 @@ MUSTRUN_CARRIERS = {  # column of the table -> model carrier
 }
 
 
+def cap_biomass(n: pypsa.Network) -> None:
+    """Upper bound on German biomass output: 95th percentile of its 2024 output in the month."""
+    table = pd.read_csv(Path(MUSTRUN_TABLE), index_col="month")
+    local = n.snapshots.tz_localize("UTC").tz_convert("Europe/Berlin")
+    de = n.generators.bus.map(n.buses.country) == "DE"
+    gens = n.generators.index[de & (n.generators.carrier == "biomass")]
+    p_nom = n.generators.loc[gens, "p_nom"].sum()
+    if p_nom <= 0:
+        return
+    cap = pd.Series(table.loc[local.month, "biomass_max_gw"].to_numpy() * 1e3 / p_nom, index=n.snapshots)
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[gens].clip(upper=cap, axis=0)
+    old = n.generators_t.p_max_pu.drop(columns=gens, errors="ignore")
+    n.generators_t.p_max_pu = pd.concat([old, p_max_pu], axis=1)
+
+
 def apply_mustrun(n: pypsa.Network) -> None:
     """Lower bound on German thermal and biomass output from the monthly must-run of 2024."""
     table = pd.read_csv(Path(MUSTRUN_TABLE), index_col="month")
     local = n.snapshots.tz_localize("UTC").tz_convert("Europe/Berlin")
     de = n.generators.bus.map(n.buses.country) == "DE"
+    if BIOMASS_CAP:
+        cap_biomass(n)  # first, so the must-run below stays under the cap
     p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")
     bounds = []
     for column, carrier in MUSTRUN_CARRIERS.items():

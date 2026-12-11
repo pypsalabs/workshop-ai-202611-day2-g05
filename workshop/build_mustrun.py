@@ -11,6 +11,12 @@ reality: heat supply of CHP plants (hence the winter peak of hard coal and
 gas), inflexible lignite units, system services, own supply of industry and
 refineries, price-independent support of biomass. Result: 12 rows, GW.
 
+Biomass also gets an upper bound (biomass_max_gw): the 95th percentile of its
+hourly output in the month. In 2024 German biomass ran in a narrow band (for
+example January 4.1 to 4.8 GW, June 3.6 to 4.4 GW) of about half its installed
+capacity: many biogas plants are oversized for flexible operation, and their
+energy is limited by the gas they produce, not by the generator.
+
 Only 2024 data is used, so the same rule holds for any week of 2025 and no
 observed outcome of 2025 (training or test week) enters the model.
 
@@ -44,6 +50,7 @@ URLS = {
 }
 TIMEZONE = "Europe/Berlin"
 CHEAPEST_SHARE = 0.05  # cheapest 5 % of the hours of each month
+BIOMASS_MAX_QUANTILE = 0.95  # upper bound of biomass: 95th percentile of the month's output
 
 TECHS = {  # Energy-Charts name -> column of the output
     "Fossil brown coal / lignite": "lignite",
@@ -92,9 +99,14 @@ def main(download_dir: str, output: str) -> None:
     for m in range(1, 13):
         p, g = price[month == m], gen[month == m]
         rows[m] = g[p <= p.quantile(CHEAPEST_SHARE)].mean()
-    df = pd.DataFrame(rows).T[list(TECHS.values())].round(3)
-    df.index.name = "month"
+    df = pd.DataFrame(rows).T[list(TECHS.values())]
     df.columns = [f"{c}_gw" for c in df.columns]
+    # Upper bound of biomass: output hardly moves with price, the energy is
+    # limited by the gas and fuel production, not by the (often doubled)
+    # generator capacity of flexible biogas plants.
+    df["biomass_max_gw"] = gen["biomass"].groupby(month).quantile(BIOMASS_MAX_QUANTILE).to_numpy()
+    df = df.round(3)
+    df.index.name = "month"
     df.to_csv(output)
     print(df.round(2))
 
