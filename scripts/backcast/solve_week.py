@@ -165,6 +165,8 @@ if __name__ == "__main__":
         solver_name=solver_name,
         extra_functionality=extra_functionality,
         transmission_losses=solving["options"]["transmission_losses"],
+        # only acts on committable generators (workshop/calibration.py: apply_unit_commitment)
+        linearized_unit_commitment=solving["options"].get("linearized_unit_commitment", False),
         solver_options=solver_options,
         log_fn=snakemake.log.solver,
     )

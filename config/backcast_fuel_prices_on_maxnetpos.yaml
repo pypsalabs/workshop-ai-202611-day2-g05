@@ -1,0 +1,10 @@
+# Run "Brennstoffpreise 2025": fuel and CO2 prices of the day on top of the run
+# "Core-Netzposition (maxNetPos)", i.e. without the must-run (added after it)
+# and without unit commitment (start-up/shut-down costs), so the change of the
+# fuel prices is seen on its own. Use after config/config.backcast.yaml:
+#   workshop/run_backcast.sh "Brennstoffpreise 2025" config/backcast_fuel_prices_on_maxnetpos.yaml
+backcast:
+  calibration_options:
+    mustrun: false
+    unit_commitment: false
+    fuel_prices: true

@@ -107,7 +107,7 @@ def apply_thermal_unavailability(n: pypsa.Network) -> None:
 # it is spread over all blocks in proportion to p_nom. That matters for where
 # the grid run curtails, not for the market run.
 
-MUSTRUN = True
+MUSTRUN = True  # default of the switch backcast: calibration_options: mustrun
 MUSTRUN_TABLE = "data/backcast/mustrun_2024.csv"
 MUSTRUN_CARRIERS = {  # column of the table -> model carrier
     "lignite_gw": "lignite",
@@ -511,6 +511,220 @@ def apply_wind_correction(n: pypsa.Network, config: dict) -> None:
         n.generators_t.p_max_pu[gens] = p_max_pu[gens].mul(factor, axis=0).clip(upper=1.0)
 
 
+# --- Fuel and CO2 prices of the day ------------------------------------------
+#
+# The model's cost data gives one price per fuel for all of 2025 (gas 42.9,
+# hard coal 7.8, lignite 7.9 EUR/MWh_th, CO2 74 EUR/t). Real prices moved a lot
+# (gas from about 48 in January to 32 in September), and hard coal came out
+# cheaper than lignite, the wrong way round. Here every fossil generator gets
+# the price of its delivery day (local time) from data/backcast/fuel_prices_2025.csv
+# (made by workshop/build_fuel_prices.py; for day D the last value published on
+# D-2 or earlier, so known before the day-ahead auction on D-1):
+#
+# - Gas (CCGT, OCGT): TTF front-month future. In Germany plus the gas storage
+#   levy (Gasspeicherumlage, Trading Hub Europe: 2.99 EUR/MWh from 1 January,
+#   2.89 from 1 July 2025), which every German gas consumer pays.
+# - Hard coal: API2 CIF ARA front-month in EUR (ECB rate, 6.978 MWh/t) plus
+#   COAL_TRANSPORT for barge or rail from Rotterdam to the plant (assumption,
+#   about 10 EUR/t).
+# - Lignite: has no market price; the plants sit next to their mines. Short-run
+#   cost of mining LIGNITE_FUEL (assumption, literature range about 1.5 to
+#   4.5 EUR/MWh_th), constant. None leaves the model value.
+# - CO2 (all fossil carriers, waste excluded: municipal waste incineration is
+#   not in the EU ETS in 2025): EUA primary auction price on EEX.
+#
+# Only the difference to the model's prices is added, so efficiency, VOM and
+# the emission factor of every block stay as they are:
+#   marginal_cost(t) += (fuel(t) - fuel_model) / efficiency
+#                       + (co2(t) - CO2_MODEL) * emission factor / efficiency
+# Static marginal_cost is set to the window mean, so the start-up costs of the
+# unit commitment (computed from it) follow the new prices. All modelled
+# countries, both variants (fuel and CO2 are traded across Europe; the levy
+# only in Germany). Market data only, nothing fitted to the training weeks.
+
+FUEL_PRICES = "data/backcast/fuel_prices_2025.csv"
+FUEL_MODEL = {"gas": 42.9003, "coal": 7.8202, "lignite": 7.9423}  # costs_2025_processed.csv, EUR/MWh_th
+CO2_MODEL = 74.0  # EUR/t, costs: emission_prices in config.backcast.yaml
+FUEL_OF = {"CCGT": "gas", "OCGT": "gas", "coal": "coal", "lignite": "lignite"}
+CO2_CARRIERS = ["CCGT", "OCGT", "coal", "lignite", "oil"]
+GAS_LEVY_DE = [("2025-01-01", 2.99), ("2025-07-01", 2.89)]  # EUR/MWh, valid from
+COAL_TRANSPORT = 1.5  # EUR/MWh_th, Rotterdam to German plants (assumption)
+LIGNITE_FUEL = 3.0  # EUR/MWh_th, short-run cost of mining (assumption); None: keep the model value
+
+
+def daily_fuel_prices(n: pypsa.Network) -> pd.DataFrame:
+    """Gas, coal and CO2 price per snapshot, by the local delivery day."""
+    table = pd.read_csv(Path(FUEL_PRICES), index_col="date", parse_dates=True)
+    local = n.snapshots.tz_localize("UTC").tz_convert("Europe/Berlin")
+    day = pd.DatetimeIndex(local.date)
+    return table.reindex(day).set_axis(n.snapshots)
+
+
+def apply_fuel_prices(n: pypsa.Network) -> None:
+    """Fuel and CO2 prices of the day instead of one price for the year."""
+    prices = daily_fuel_prices(n)
+    if prices[["gas_eur_mwh", "coal_eur_mwh", "co2_eur_t"]].isna().any().any():
+        raise ValueError(f"{FUEL_PRICES} does not cover all snapshots.")
+    g = n.generators
+    country = g.bus.map(n.buses.country)
+    levy = pd.Series(np.nan, index=n.snapshots)
+    for start, value in GAS_LEVY_DE:
+        levy[prices.index >= start] = value  # snapshots are UTC; a few hours at the switch are within rounding
+    levy = levy.fillna(GAS_LEVY_DE[0][1])
+
+    fuel_now = {
+        "gas": prices.gas_eur_mwh,
+        "coal": prices.coal_eur_mwh + COAL_TRANSPORT,
+        "lignite": pd.Series(FUEL_MODEL["lignite"] if LIGNITE_FUEL is None else LIGNITE_FUEL, index=n.snapshots),
+    }
+    gens = g.index[g.carrier.isin(CO2_CARRIERS) & (g.p_nom > 0)]
+    mc = n.get_switchable_as_dense("Generator", "marginal_cost")[gens]
+    ef = g.loc[gens, "carrier"].map(n.carriers.co2_emissions).fillna(0.0)
+    eff = g.loc[gens, "efficiency"]
+    delta = pd.DataFrame(np.outer(prices.co2_eur_t - CO2_MODEL, ef / eff), index=n.snapshots, columns=gens)
+    for name in gens:
+        fuel = FUEL_OF.get(g.at[name, "carrier"])
+        if fuel is None:
+            continue
+        price = fuel_now[fuel] + (levy if fuel == "gas" and country[name] == "DE" else 0.0)
+        delta[name] += (price - FUEL_MODEL[fuel]) / eff[name]
+    new = mc + delta
+    n.generators_t.marginal_cost = pd.concat(
+        [n.generators_t.marginal_cost.drop(columns=gens, errors="ignore"), new], axis=1
+    )
+    n.generators.loc[gens, "marginal_cost"] = new.mean()
+
+
+# --- Unit commitment of thermal plants (linearised) --------------------------
+#
+# Without it, every thermal block can go from 0 to full output and back in any
+# hour at its marginal cost, so evening peaks and negative prices cannot
+# appear. With it, thermal blocks have a minimum load, minimum up and down
+# times, ramp limits and costs for starting up and shutting down. The problem
+# stays an LP: PyPSA's linearised unit commitment (Hua et al. 2017,
+# doi:10.1109/TPWRS.2017.2735026; switched on by solving: options:
+# linearized_unit_commitment, read in scripts/backcast/solve_week.py) lets a
+# block start up a fraction of its capacity. That suits the model, where one
+# generator stands for all plants of a technology at a node: the status is the
+# share of the available capacity that is online. Prices stay the dual of the
+# energy balance.
+#
+# Source of the parameters: Schill, Pahle, Gambardella (2016), "On Start-up
+# Costs of Thermal Power Plants in Markets with Increasing Shares of
+# Fluctuating Renewables", DIW Discussion Paper 1540, Table 2 (DIW Berlin's
+# plant database and Schroeder et al. 2013, DIW Data Documentation 68):
+# minimum load, minimum offtime, start-up fuel per MW for a cold start and
+# start-up depreciation (wear) per MW. Following the paper (section 3.2),
+# coal and lignite blocks make warm starts (50 % of the cold-start fuel),
+# nuclear hot starts (30 %), gas and oil cold starts (100 %). Coal and lignite
+# take the row of blocks above 500 MW (most of the German fleet); the row for
+# smaller blocks gives nearly the same start-up cost (2.7 MWh/MW cold, 105
+# EUR/MW wear, e.g. hard coal 149 instead of 145 EUR/MW). Oil takes the row
+# "other steam turbines".
+#
+# Start-up cost per MW = wear + fuel per start x (fuel price + CO2 price x
+# emission factor), with the fuel and CO2 price the model uses (read back from
+# each generator's marginal cost, so a change of fuel prices above carries
+# over). At the model's 2025 prices (gas 42.9, hard coal 7.8, lignite 7.9,
+# oil 43.0, uranium 7.5 EUR/MWh_th, CO2 74 EUR/t) this gives about CCGT 221,
+# OCGT 30, hard coal 145, lignite 161, oil 231, nuclear 87 EUR/MW per start.
+# The paper's own figures for 2010 prices (footnote 11: 60,000 EUR for a
+# 500 MW CCGT, 50,000 to 70,000 EUR for 800 MW coal) follow the same formula.
+#
+# Shutting down: the paper charges the whole cycle at the start. Here half of
+# it is charged at start-up and half at shut-down; over a week the number of
+# starts and stops is the same, so the cost per cycle is unchanged, and with
+# equal costs PyPSA can add the tighter constraints of Hua et al.
+#
+# Minimum up time and hourly ramp limits are not in the paper; they come from
+# PyPSA-Eur's data/unit_commitment.csv (IRENA 2019, Flexibility in
+# conventional power plants; Agora Energiewende 2017, Flexibility in thermal
+# power plants). Oil, not in that file, gets no minimum up time and no ramp
+# limit (a gap, not a source). Ramps at start-up and shut-down are left free.
+#
+# Minimum load applies to the available capacity: p_min_pu(t) = minimum load x
+# p_max_pu(t), so outages (above) do not force the online plants below their
+# minimum. Blocks start the window as if they had been up long enough, so no
+# status is forced; the lead-in days absorb the start.
+#
+# All modelled countries, both variants. Biomass, waste, hydro and must-run
+# of combined heat and power plants are not covered. Nothing is fitted to the
+# observed training weeks.
+
+UC_COUNTRIES = UNAVAILABILITY_COUNTRIES
+
+# carrier: minimum load (p.u.), minimum offtime (h), start-up fuel cold start
+# (MWh_th/MW), share of it per start (warm/hot/cold), wear (EUR/MW per start)
+UC_DIW = {
+    "nuclear": (0.50, 10, 16.7, 0.3, 50.0),
+    "lignite": (0.40, 8, 5.9, 0.5, 49.0),
+    "coal": (0.38, 8, 5.9, 0.5, 49.0),
+    "CCGT": (0.45, 2, 2.8, 1.0, 60.0),
+    "OCGT": (0.20, 0, 0.1, 1.0, 24.0),
+    "oil": (0.38, 2, 2.8, 1.0, 57.0),
+}
+
+# carrier: minimum up time (h), ramp limit up and down (p.u. of p_nom per hour)
+# from data/unit_commitment.csv
+UC_PYPSA = {
+    "nuclear": (10, 0.3),
+    "lignite": (8, 0.6),
+    "coal": (8, 0.9),
+    "CCGT": (4, 1.0),
+    "OCGT": (0, 1.0),
+    "oil": (0, 1.0),
+}
+
+# variable O&M of the cost data (EUR/MWh_el), to read the fuel and CO2 price
+# back from the marginal cost: fuel + CO2 per MWh_th = (marginal_cost - VOM) x efficiency
+UC_VOM = {"nuclear": 4.459, "lignite": 4.1005, "coal": 4.1005, "CCGT": 5.744, "OCGT": 6.0111, "oil": 8.0148}
+
+
+def start_up_cost_per_mw(n: pypsa.Network, gens: pd.Index) -> pd.Series:
+    """Cost of one start per MW (EUR/MW): wear + start-up fuel at the model's fuel and CO2 price."""
+    g = n.generators.loc[gens]
+    fuel_th = ((g.marginal_cost - g.carrier.map(UC_VOM)) * g.efficiency).clip(lower=0.0)
+    diw = pd.DataFrame(UC_DIW, index=["min_load", "min_down", "fuel", "share", "wear"]).T
+    d = diw.loc[g.carrier].set_index(g.index)
+    return d.wear + d.fuel * d.share * fuel_th
+
+
+def apply_unit_commitment(n: pypsa.Network) -> None:
+    """Minimum load, up and down times, ramps and start-up/shut-down costs for thermal blocks."""
+    country = n.generators.bus.map(n.buses.country)
+    gens = n.generators.index[
+        n.generators.carrier.isin(list(UC_DIW)) & country.isin(UC_COUNTRIES) & (n.generators.p_nom > 0)
+    ]
+    if gens.empty:
+        return
+    g = n.generators.loc[gens]
+    carrier = g.carrier
+    cycle = start_up_cost_per_mw(n, gens) * g.p_nom  # EUR per start of the whole block
+
+    n.generators.loc[gens, "committable"] = True
+    n.generators.loc[gens, "start_up_cost"] = 0.5 * cycle
+    n.generators.loc[gens, "shut_down_cost"] = 0.5 * cycle
+    n.generators.loc[gens, "min_down_time"] = carrier.map({c: v[1] for c, v in UC_DIW.items()}).astype(int)
+    n.generators.loc[gens, "min_up_time"] = carrier.map({c: v[0] for c, v in UC_PYPSA.items()}).astype(int)
+    ramp = carrier.map({c: v[1] for c, v in UC_PYPSA.items()})
+    n.generators.loc[gens, "ramp_limit_up"] = ramp
+    n.generators.loc[gens, "ramp_limit_down"] = ramp
+    n.generators.loc[gens, "up_time_before"] = n.generators.loc[gens, "min_up_time"].clip(lower=1)
+    n.generators.loc[gens, "down_time_before"] = 0
+
+    min_load = carrier.map({c: v[0] for c, v in UC_DIW.items()})
+    p_max_pu = n.get_switchable_as_dense("Generator", "p_max_pu")[gens]
+    n.generators.loc[gens, "p_min_pu"] = 0.0
+    other = n.generators_t.p_min_pu.drop(columns=gens, errors="ignore")
+    n.generators_t.p_min_pu = pd.concat([other, p_max_pu.mul(min_load, axis=1)], axis=1)
+
+
+def calibration_options(config: dict) -> dict:
+    """Switches in backcast: calibration_options of the config (default: as in config.backcast.yaml)."""
+    defaults = {"trade_limits": True, "unit_commitment": False, "fuel_prices": True, "mustrun": MUSTRUN}
+    return defaults | (config.get("backcast", {}).get("calibration_options") or {})
+
+
 def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     """
     Adjust the network before it is solved.
@@ -525,19 +739,20 @@ def calibrate(n: pypsa.Network, variant: str, config: dict) -> None:
     config : dict
         The full workflow configuration.
     """
+    options = calibration_options(config)
+    if options["fuel_prices"]:
+        apply_fuel_prices(n)  # before the unit commitment: start-up costs use these prices
     apply_thermal_unavailability(n)
-    if MUSTRUN:
+    if options["mustrun"]:
         apply_mustrun(n)  # after the outages: never above p_max_pu
     add_nordic_boundary(n)
     apply_wind_correction(n, config)
-    if variant == "market":
+    if variant == "market" and options["trade_limits"]:
         apply_trade_limits(n)
+    if options["unit_commitment"]:
+        apply_unit_commitment(n)  # after the outages: minimum load follows availability
 
     # Examples (remove the comment sign to try one):
-    #
-    # Gas price of 2025 instead of the model's default assumption:
-    # gas = n.generators.carrier.isin(["CCGT", "OCGT"])
-    # n.generators.loc[gas, "marginal_cost"] += (36.0 - 42.9) / n.generators.efficiency[gas]
     #
     # Let lines be loaded to 100 % instead of 70 %:
     # n.lines.s_max_pu = 1.0

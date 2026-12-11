@@ -74,6 +74,8 @@ rule solve_week:
         maxnetpos="data/backcast/maxnetpos_2025.csv",
         # read by workshop/calibration.py (must-run of German thermal and biomass plants)
         mustrun="data/backcast/mustrun_2024.csv",
+        # read by workshop/calibration.py (fuel and CO2 prices of the day)
+        fuel_prices="data/backcast/fuel_prices_2025.csv",
     output:
         network=BACKCAST_DIR + "weeks/{week}/solved_{variant}.nc",
     log:
@@ -90,6 +92,8 @@ rule solve_week:
         price_zone=config_provider("backcast", "price_zone"),
         load_shedding_cost=config_provider("backcast", "load_shedding_cost"),
         solving=config_provider("solving"),
+        # switches read by workshop/calibration.py; listed so a change reruns the solves
+        calibration_options=config_provider("backcast", "calibration_options", default={}),
     message:
         "Solving the week of {wildcards.week} ({wildcards.variant})"
     script:
