@@ -64,6 +64,15 @@ def exchange_columns(df, prefix):
     return pd.DataFrame(out)[NEIGHBOURS]
 
 
+def change_text(run):
+    """First paragraph of the summary in CHANGES.md: what changed in the model in this run."""
+    fn = run / "CHANGES.md"
+    if not fn.exists():
+        return "Ausgangsmodell (keine Änderung)" if run.name.endswith("_original") else ""
+    m = re.search(r"^## Summary\s*\n+(.+?)(?:\n\s*\n|\Z)", fn.read_text(), re.S | re.M)
+    return " ".join(m[1].split()) if m else ""
+
+
 def run_data(run):
     """Model series of one run per week, and the observed series it was drawn against."""
     metrics = read(run, "metrics_summary.csv")
@@ -71,7 +80,7 @@ def run_data(run):
     commit = re.search(r"- Commit: (.*)", head)
     who = re.search(r"- Von: (.*)", head)
     out = {"id": run.name, "label": metrics["run"].iloc[0], "commit": commit[1] if commit else "",
-           "who": who[1] if who else "", "weeks": {}}
+           "who": who[1] if who else "", "change": change_text(run), "weeks": {}}
     obs = {}
     tabs = {k: read(run, f"{k}.csv") for k in
             ["market_price", "grid_curtailment_hourly", "market_generation", "market_exchange",
@@ -191,6 +200,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   th { color:var(--label); font-weight:600; border-bottom:1px solid var(--ink); }
   td:first-child, th:first-child { text-align:left; }
   td.best { font-weight:700; }
+  td.slack { color:#D55E00; font-weight:600; text-align:left; }
   .commit { color:var(--tick); font-size:11.5px; text-align:left; white-space:normal; max-width:420px; }
 </style></head><body>
 <header>
@@ -201,7 +211,10 @@ TEMPLATE = r"""<!DOCTYPE html>
 <main>
 <h2>Kennzahlen</h2>
 <p class="note">Wie in scripts/backcast/compute_metrics.py. Std.-Abw.: Standardabweichung der stündlichen Differenz
-Modell − beobachtet. MAE: Summe der absoluten stündlichen Differenzen geteilt durch die Anzahl der Stunden.
+Modell − beobachtet. MAE: Summe der absoluten stündlichen Differenzen geteilt durch die Anzahl der Stunden. Mitteldiff.: Wochenmittel
+Modell minus Wochenmittel beobachtet. Hilfsvariablen: ob der Lastabwurf (4000 EUR/MWh, die einzige Schlupfvariable
+in solve_week.py) im Markt- oder Netzlauf gebraucht wurde; „nein“ heißt, die Woche ist ohne ihn lösbar.
+Änderung im Modell: erster Satz der Zusammenfassung in CHANGES.md des Laufs, ganzer Absatz beim Überfahren.
 Fett: bester der gewählten Läufe.</p>
 <div id="scores"></div>
 
@@ -324,28 +337,35 @@ function controls() {
 
 // ---------------------------------------------------------------- charts
 function scores() {
-  const cols = [["price_mae","Preis MAE",1,"min"],["price_bias","Preis Bias",1,"abs"],["std","Preis Std.-Abw.",1,"min"],
+  const cols = [["price_mae","Preis MAE",1,"min"],["mean_diff","Preis Mitteldiff.",1,"abs"],["std","Preis Std.-Abw.",1,"min"],
     ["price_correlation","Preis Korr.",2,"max"],["price_model_mean","Preis Mittel",1,null],
     ["curtailment_model_gwh","Abregelung GWh",0,null],["curtailment_daily_mae_gwh","Abregelung MAE GWh/Tag",1,"min"],
     ["curtailment_daily_correlation","Abregelung Korr.",2,"max"],["load_shedding_market_mwh","Lastabwurf MWh",0,null]];
   const rs = runs();
-  const val = (r,c) => c === "std" ? r.weeks[week].price_stats.std : r.weeks[week].metrics[c];
+  const val = (r,c) => { const m = r.weeks[week].metrics;
+    if (c === "std") return r.weeks[week].price_stats.std;
+    if (c === "mean_diff") return m.price_observed_mean == null ? null : m.price_model_mean - m.price_observed_mean;
+    return m[c]; };
+  const slack = r => { const m = r.weeks[week].metrics, g = m.load_shedding_grid_mwh || 0, k = m.load_shedding_market_mwh || 0;
+    return g + k > 0.5 ? `<td class="slack">ja: Lastabwurf Markt ${fmt(k,0)} MWh, Netz ${fmt(g,0)} MWh</td>` : `<td>nein</td>`; };
+  const first = t => { const i = t.search(/\.\s/); return i > 0 ? t.slice(0, i+1) : t; };
   const best = {};
   cols.forEach(([c,,,how]) => {
     if (!how || rs.length < 2) return;
     const vs = rs.map(r => val(r,c)).filter(v => v !== null && v !== undefined);
     best[c] = how === "min" ? Math.min(...vs) : how === "max" ? Math.max(...vs) : Math.min(...vs.map(Math.abs));
   });
-  let h = `<table><tr><th>Lauf (EUR/MWh, GWh)</th>${cols.map(c => `<th>${c[1]}</th>`).join("")}<th class="commit">Commit</th></tr>`;
+  let h = `<table><tr><th>Lauf (EUR/MWh, GWh)</th>${cols.map(c => `<th>${c[1]}</th>`).join("")}<th>Hilfsvariablen</th><th class="commit">Änderung im Modell</th><th class="commit">Commit</th></tr>`;
   if (on.obs) {
     const m = (D.runs.find(r => r.weeks[week]) || {weeks:{}}).weeks[week].metrics;
     h += `<tr><td><span class="sw" style="background:${D.observedColor}"></span> Beobachtet</td>` +
-      cols.map(([c]) => `<td>${c==="price_model_mean" ? fmt(m.price_observed_mean) : c==="curtailment_model_gwh" ? fmt(m.curtailment_observed_gwh,0) : ""}</td>`).join("") + "<td></td></tr>";
+      cols.map(([c]) => `<td>${c==="price_model_mean" ? fmt(m.price_observed_mean) : c==="curtailment_model_gwh" ? fmt(m.curtailment_observed_gwh,0) : ""}</td>`).join("") + "<td></td><td></td><td></td></tr>";
   }
   rs.forEach(r => {
     h += `<tr><td><span class="sw" style="background:${r.color}"></span> ${r.label}</td>` + cols.map(([c,,n,how]) => {
       const v = val(r,c); const b = c in best && v !== null && (how==="abs" ? Math.abs(v) : v) === best[c];
-      return `<td class="${b?"best":""}">${fmt(v,n)}</td>`; }).join("") + `<td class="commit">${r.commit}</td></tr>`;
+      return `<td class="${b?"best":""}">${fmt(v,n)}</td>`; }).join("") + slack(r) +
+      `<td class="commit" title="${(r.change||"").replace(/"/g,"&quot;")}">${first(r.change||"")}</td><td class="commit">${r.commit}</td></tr>`;
   });
   document.getElementById("scores").innerHTML = h + "</table>";
 }
