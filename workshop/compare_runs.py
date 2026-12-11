@@ -208,7 +208,7 @@ def draw_trade_table(fig, trade, y):
     for border in dict.fromkeys(de.border):
         rows = {w: de[(de.week == w) & (de.border == border)].iloc[0] for w in weeks}
         r0 = rows[weeks[0]]
-        mark = "*" if r0.source != "published" else ""
+        mark = "*" if r0.source.startswith("no data") else ""
         nodata |= bool(mark)
         fig.text(0.05, y, f"{r0.to}{mark}", fontsize=9.5, color=st.TEXT, va="top")
         for xs, col in ((x_exp, "export"), (x_imp, "import")):
@@ -217,7 +217,7 @@ def draw_trade_table(fig, trade, y):
                 fig.text(x, y, f"{v / 1e3:.1f}", fontsize=9.5, va="top", ha="right",
                          color=st.TICK if k == 0 else st.TEXT, fontweight="normal" if k == 0 else "bold")
         y -= 0.021
-    sums = de[de.source == "published"].groupby("week")[["before_export", "after_export",
+    sums = de[~de.source.str.startswith("no data")].groupby("week")[["before_export", "after_export",
                                                          "before_import", "after_import"]].sum()
     fig.add_artist(plt.Line2D([0.05, x_imp[-1]], [y + 0.002, y + 0.002], color=st.GRID, lw=0.6))
     y -= 0.004
@@ -238,7 +238,7 @@ def draw_trade_table(fig, trade, y):
     y -= 0.027
     note = "before: lines × s_max_pu + DC links; after: published limits, weekly mean"
     if not np_limit.empty:
-        note = ("before: lines × s_max_pu + DC links; after: maxBex / NTC, weekly mean\n"
+        note = ("before: lines × s_max_pu + DC links; after: model limits, weekly mean\n"
                 "Core NP: limit on the German Core net position (maxNetPos)")
     if nodata and not np_limit.empty:
         note += "; * no data, lines kept"

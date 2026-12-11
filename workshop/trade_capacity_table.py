@@ -1,22 +1,20 @@
-# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
-#
-# SPDX-License-Identifier: MIT
 """
-Cross-border trade capacity of the market run, before and after the published trade limits.
+Cross-border trade capacity of the market run, before and after apply_trade_limits().
 
     pixi run python workshop/trade_capacity_table.py <output.csv> [week ...]
 
-"before": what the market run could trade until apply_trade_limits() came in:
+"before": what the market run could trade without apply_trade_limits():
 lines at s_nom x s_max_pu, DC links at their rating (incl. the Nordic cables
-of calibration.py). "after": the trade limits of data/backcast/ntc_2025.csv,
-mean over the scored days of each week (Monday to Sunday, local time); DE-BE
-adds ALEGrO's range from data/backcast/maxnetpos_2025.csv. One extra row,
-source "maxNetPos": the limit on the Core net position of DE-LU against the
-sum of the German Core borders.
-Borders without published data keep their lines (before = after).
+of calibration.py). "after": apply_trade_limits() of workshop/calibration.py
+is applied to the network of the week and the limits are read off its links,
+mean (and min, max) over the scored days of each week (Monday to Sunday,
+local time). So the table always shows what the model uses: published
+limits, capped by the 2024 schedules where calibrate() does so. One extra
+row, source "maxNetPos": the limit on the Core net position of DE-LU, against
+the sum of the German Core borders before.
 
 Directions: from A to B, with A = DE where Germany is involved. MW.
-Only data known before the auction is read; no model is solved.
+No model is solved.
 """
 
 import sys
@@ -53,48 +51,77 @@ def before(n: pypsa.Network) -> pd.DataFrame:
     return pd.DataFrame(rows, columns=["from", "to", "mw"]).groupby(["from", "to"]).mw.sum()
 
 
-def main(output: str, weeks: list[str]) -> None:
-    n = pypsa.Network(NETWORK)
-    n.set_snapshots(n.snapshots[:1])
-    cal.add_nordic_boundary(n)
-    old = before(n)
-    table = pd.read_csv(cal.NTC_TABLE, index_col=0, parse_dates=True)
-    netpos = pd.read_csv(cal.NETPOS_TABLE, index_col=0, parse_dates=True)
+def limits(n: pypsa.Network, zone: pd.Series, sns) -> pd.DataFrame:
+    """Hourly trade limit per direction "A_B" from the links and lines between zones."""
+    out = {}
+    pmax = n.get_switchable_as_dense("Link", "p_max_pu").loc[sns]
+    pmin = n.get_switchable_as_dense("Link", "p_min_pu").loc[sns]
+    links = n.links[n.links.carrier == "DC"]
+    for name, l in links.iterrows():
+        z0, z1 = zone.get(l.bus0), zone.get(l.bus1)
+        if z0 is None or z1 is None or z0 == z1:
+            continue
+        for key, v in ((f"{z0}_{z1}", pmax[name] * l.p_nom), (f"{z1}_{z0}", -pmin[name] * l.p_nom)):
+            out[key] = out.get(key, 0) + v
+    for name, l in n.lines.iterrows():
+        z0, z1 = zone.get(l.bus0), zone.get(l.bus1)
+        if z0 is None or z1 is None or z0 == z1:
+            continue
+        for key in (f"{z0}_{z1}", f"{z1}_{z0}"):
+            out[key] = out.get(key, 0) + pd.Series(l.s_nom * l.s_max_pu, index=sns)
+    return pd.DataFrame(out)
 
-    borders = sorted({tuple(sorted(k)) for k in old.index})
-    # Germany first, then alphabetical
-    borders = [(a, b) if a == "DE" or b != "DE" else (b, a) for a, b in borders]
-    borders.sort(key=lambda ab: (ab[0] != "DE", ab))
+
+def source(a: str, b: str, ntc: pd.DataFrame) -> str:
+    published = f"{a}_{b}" in ntc and f"{b}_{a}" in ntc
+    capped = "DE" in (a, b) and ({a, b} - {"DE"}) <= cal.SCHEDULE_NEIGHBOURS
+    if published and capped:
+        return "published, capped by 2024 schedules"
+    if capped:
+        return "2024 schedules"
+    return "published" if published else "no data, lines kept"
+
+
+def main(output: str, weeks: list[str]) -> None:
+    base = pypsa.Network(NETWORK)
+    ntc = pd.read_csv(cal.NTC_TABLE, index_col=0, nrows=1)
     rows = []
     for week in weeks:
-        _, start, end = week_window(week, 0, TIMEZONE)
-        t = table.loc[(table.index >= start) & (table.index < end)].copy()
-        npw = netpos.loc[(netpos.index >= start) & (netpos.index < end)]
-        t["DE_BE"] += npw["maxALDE"]  # ALEGrO, a Core zone of its own
-        t["BE_DE"] += npw["maxALBE"]
+        first, start, end = week_window(week, 0, TIMEZONE)
+        n = base.copy()
+        n.set_snapshots(n.snapshots[(n.snapshots >= start) & (n.snapshots < end)])
+        cal.add_nordic_boundary(n)
+        old = before(n)
+        zone = cal.bidding_zone(n)
+        cal.apply_trade_limits(n)
+        zone[cal.CORE_HUB] = "DE"
+        new = limits(n, zone, n.snapshots)
+
+        borders = sorted({tuple(sorted(k)) for k in old.index})
+        # Germany first, then alphabetical
+        borders = [(a, b) if a == "DE" or b != "DE" else (b, a) for a, b in borders]
+        borders.sort(key=lambda ab: (ab[0] != "DE", ab))
         for a, b in borders:
-            ab, ba = f"{a}_{b}", f"{b}_{a}"
-            published = ab in t and ba in t
-            new_ab = t[ab].mean() if published else old[(a, b)]
-            new_ba = t[ba].mean() if published else old[(b, a)]
+            ab, ba = new[f"{a}_{b}"], new[f"{b}_{a}"]
             rows.append({
                 "week": week, "border": f"{a}-{b}", "from": a, "to": b,
                 "before_export": old[(a, b)], "before_import": old[(b, a)],
-                "after_export": new_ab, "after_import": new_ba,
-                "after_export_min": t[ab].min() if published else new_ab,
-                "after_export_max": t[ab].max() if published else new_ab,
-                "after_import_min": t[ba].min() if published else new_ba,
-                "after_import_max": t[ba].max() if published else new_ba,
-                "source": "published" if published else "no data, lines kept",
+                "after_export": ab.mean(), "after_import": ba.mean(),
+                "after_export_min": ab.min(), "after_export_max": ab.max(),
+                "after_import_min": ba.min(), "after_import_max": ba.max(),
+                "source": source(a, b, ntc),
             })
+        hub = n.links.loc["DE Core net position"]
+        exp = n.links_t.p_max_pu["DE Core net position"] * hub.p_nom
+        imp = -n.links_t.p_min_pu["DE Core net position"] * hub.p_nom
         core = [r for r in rows if r["week"] == week and r["from"] == "DE" and r["to"] in cal.CORE_ZONES]
-        before_sum = sum(r["before_export"] for r in core), sum(r["before_import"] for r in core)
         rows.append({
             "week": week, "border": "DE net position in Core", "from": "DE", "to": "Core",
-            "before_export": before_sum[0], "before_import": before_sum[1],
-            "after_export": npw["maxDE"].mean(), "after_import": -npw["minDE"].mean(),
-            "after_export_min": npw["maxDE"].min(), "after_export_max": npw["maxDE"].max(),
-            "after_import_min": -npw["minDE"].max(), "after_import_max": -npw["minDE"].min(),
+            "before_export": sum(r["before_export"] for r in core),
+            "before_import": sum(r["before_import"] for r in core),
+            "after_export": exp.mean(), "after_import": imp.mean(),
+            "after_export_min": exp.min(), "after_export_max": exp.max(),
+            "after_import_min": imp.min(), "after_import_max": imp.max(),
             "source": "maxNetPos",
         })
     df = pd.DataFrame(rows)

@@ -72,6 +72,7 @@ rule solve_week:
         # read by workshop/calibration.py (cross-border trade limits, market run)
         ntc="data/backcast/ntc_2025.csv",
         maxnetpos="data/backcast/maxnetpos_2025.csv",
+        schedule_limits="data/backcast/schedule_p95_2024.csv",
         # read by workshop/calibration.py (must-run of German thermal and biomass plants)
         mustrun="data/backcast/mustrun_2024.csv",
         # read by workshop/calibration.py (fuel and CO2 prices of the day)

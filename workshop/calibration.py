@@ -294,11 +294,25 @@ def add_nordic_boundary(n: pypsa.Network) -> None:
 # - Hansa and Nordic borders (DE-DK1, DE-DK2, DE-NO2, DE-SE4, NL-DK1, NL-NO2,
 #   PL-SE4, DK1-NO2, DK1-SE3, DK1-DK2, DK2-SE4): NTC or maxBex as published.
 #   Not part of the Core net position, so not at the hub.
+# - Effective capacity of the German borders with AT, BE, CZ, FR, NL, PL and
+#   CH: no more than the market scheduled there in 2024, the 95th percentile
+#   of the hourly commercial schedules in a three-month window around the
+#   calendar month (data/backcast/schedule_p95_2024.csv, made by
+#   workshop/build_schedule_limits.py from Energy-Charts /cbet). Applied on
+#   top: per hour the smaller of the published limit and this one; several
+#   branches of a border are scaled down together. maxBex and maxNetPos are
+#   outer edges of the flow-based domain; real exchanges stay far below them
+#   on these borders (e.g. DE-BE: about 1 GW, the rating of ALEGrO). DE-CH has
+#   no published day-ahead limits; this is its only limit.
+#   Not applied to DK, NO and SE: their NTCs of 2025 are the real capacities,
+#   and the 2024 schedules there carry cable outages of 2024 (Baltic Cable,
+#   NordLink in autumn) that 2025 did not have.
 #
-# The values are known before the auction (D-1), so the rule uses no outcome
-# and holds for any week of 2025, the test week included. Borders without
-# data (the Swiss borders, sold in explicit auctions) keep their lines. Only
-# the German net position is limited; the neighbours' are not.
+# The published values are known before the auction (D-1), the schedules are
+# of 2024, so the rule uses no outcome of 2025 and holds for any week of 2025,
+# the test week included. Borders without any data (AT-CH, CH-FR, sold in
+# explicit auctions) keep their lines. Only the German net position is
+# limited; the neighbours' are not.
 #
 # Several branches on one border share its capacity in proportion to their
 # rating, so the flow enters the neighbour where it did before. The links are
@@ -313,6 +327,8 @@ NETPOS_TABLE = "data/backcast/maxnetpos_2025.csv"
 DK2_MIN_LON = 11.0  # buses east of the Great Belt are in DK2
 CORE_ZONES = {"DE", "NL", "BE", "FR", "AT", "CZ", "PL"}  # Core zones in the model
 CORE_HUB = "DE Core hub"
+SCHEDULE_TABLE = "data/backcast/schedule_p95_2024.csv"
+SCHEDULE_NEIGHBOURS = {"AT", "BE", "CZ", "FR", "NL", "PL", "CH"}  # German borders capped by 2024 schedules
 
 
 def bidding_zone(n: pypsa.Network) -> pd.Series:
@@ -342,12 +358,20 @@ def _trade_link(n, name, bus0, bus1, fwd, back, share=1.0):
     )
 
 
+def _schedule_limits(n: pypsa.Network) -> pd.DataFrame:
+    """Effective capacity per snapshot from the monthly table of 2024 schedules (columns DE_AT, AT_DE, ...)."""
+    t = pd.read_csv(Path(SCHEDULE_TABLE), index_col="month")
+    local = n.snapshots.tz_localize("UTC").tz_convert("Europe/Berlin")
+    return pd.DataFrame(t.loc[local.month].to_numpy(), index=n.snapshots, columns=t.columns)
+
+
 def apply_trade_limits(n: pypsa.Network) -> None:
     """Replace branches between bidding zones by links with the published limits."""
     table = pd.read_csv(Path(NTC_TABLE), index_col=0, parse_dates=True)
     table = table.reindex(n.snapshots).ffill().bfill()
     netpos = pd.read_csv(Path(NETPOS_TABLE), index_col=0, parse_dates=True)
     netpos = netpos.reindex(n.snapshots).ffill().bfill()
+    schedule = _schedule_limits(n)
     zone = bidding_zone(n)
 
     branches = []
@@ -365,21 +389,36 @@ def apply_trade_limits(n: pypsa.Network) -> None:
     at_hub = []  # (link, end of DE-LU: "bus0" or "bus1")
     for (a, b), group in branches.groupby("border"):
         ab, ba = f"{a}_{b}", f"{b}_{a}"
-        if ab not in table or ba not in table or table[[ab, ba]].isna().any().any():
+        published = ab in table and ba in table and not table[[ab, ba]].isna().any().any()
+        capped = "DE" in (a, b) and ({a, b} - {"DE"}) <= SCHEDULE_NEIGHBOURS
+        if not (published or capped):
             print(f"Trade limits: no data for {a}-{b}, its branches are kept.")
             continue
         alegro = (group.component == "Link") if (a, b) == ("BE", "DE") else pd.Series(False, group.index)
         ac = group[~alegro]
+
+        # limits per branch: a -> b (fwd) and b -> a (back), MW
+        limits = {}
+        for row in group.itertuples():
+            if alegro[row.Index]:  # BE -> DE up to maxALBE, DE -> BE up to maxALDE
+                limits[row.Index] = (netpos["maxALBE"], netpos["maxALDE"])
+            else:
+                share = row.rating / ac.rating.sum()
+                source = table if published else schedule
+                limits[row.Index] = (share * source[ab], share * source[ba])
+        if capped and published:  # the border as a whole at most its 2024 schedule level
+            for k, col in ((0, ab), (1, ba)):
+                total = sum(lim[k] for lim in limits.values())
+                factor = (schedule[col] / total).where(total > 0, 1.0).clip(upper=1.0)
+                limits = {i: tuple(lim[j] * factor if j == k else lim[j] for j in (0, 1)) for i, lim in limits.items()}
+
         for row in group.itertuples():
             static = n.static(row.component).loc[row.name]
             bus_a, bus_b = (static.bus0, static.bus1) if row.zone0 == a else (static.bus1, static.bus0)
-            if alegro[row.Index]:  # BE -> DE up to maxALBE, DE -> BE up to maxALDE
-                _trade_link(n, f"{row.name} NTC", bus_a, bus_b, netpos["maxALBE"], netpos["maxALDE"])
-            else:
-                share = row.rating / ac.rating.sum()
-                _trade_link(n, f"{row.name} NTC", bus_a, bus_b, table[ab], table[ba], share)
-                if {a, b} <= CORE_ZONES and "DE" in (a, b):
-                    at_hub.append((f"{row.name} NTC", "bus0" if a == "DE" else "bus1"))
+            fwd, back = limits[row.Index]
+            _trade_link(n, f"{row.name} NTC", bus_a, bus_b, fwd, back)
+            if not alegro[row.Index] and {a, b} <= CORE_ZONES and "DE" in (a, b):
+                at_hub.append((f"{row.name} NTC", "bus0" if a == "DE" else "bus1"))
             n.remove(row.component, row.name)
 
     if at_hub:
