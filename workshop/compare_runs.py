@@ -1,0 +1,248 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: MIT
+"""
+What changed in a named run, and what it did to the results.
+
+    pixi run python workshop/compare_runs.py workshop/reports/<run> [--against workshop/reports/<other run>]
+
+Compares the run with the run before it (or the one given with --against) and with the
+original baseline (`*_original`). Writes into the run folder:
+
+- CHANGES.md: model commits since the compared run, open changes, score table with deltas,
+- changes.png: one 16:9 slide with the changes, hourly price and daily curtailment of both
+  weeks (observed, compared run, this run) and the score changes.
+
+Called by workshop/run_backcast.sh after every run.
+"""
+
+import argparse
+import re
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import pandas as pd
+
+ROOT = next(p for p in [Path.cwd(), *Path.cwd().parents] if (p / "workshop/plotstyle").is_dir())
+sys.path.insert(0, str(ROOT / "workshop/plotstyle"))
+import studystyle as st  # noqa: E402
+
+REPORTS = ROOT / "workshop/reports"
+MODEL_PATHS = ["workshop/calibration.py", "config", "rules", "scripts", "data/custom_extra_functionality.py"]
+WEEK_NAMES = {"2025-01-06": "January", "2025-06-23": "June"}
+SCORES = [  # column, name, unit, lower is better
+    ("price_mae", "Price MAE", "EUR/MWh", True),
+    ("price_bias", "Price bias", "EUR/MWh", None),
+    ("price_correlation", "Price correlation", "", False),
+    ("curtailment_daily_mae_gwh", "Curtailment MAE", "GWh/day", True),
+    ("curtailment_model_gwh", "Curtailment, model", "GWh", None),
+    ("curtailment_daily_correlation", "Curtailment correlation", "", False),
+]
+W, H = 13.333, 7.5
+
+
+def git(*args):
+    return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True).stdout.strip()
+
+
+class Run:
+    def __init__(self, path):
+        self.path = Path(path)
+        self.metrics = pd.read_csv(self.path / "metrics_summary.csv", dtype={"week": str}).set_index("week")
+        self.label = str(self.metrics["run"].iloc[0])
+        self.weeks = list(self.metrics.index)
+        info = (self.path / "RUN.md").read_text() if (self.path / "RUN.md").exists() else ""
+        m = re.search(r"^- Commit: (\w+)", info, re.M)
+        self.commit = m.group(1) if m else None
+        self.dirty = (self.path / "model.diff").exists()
+
+    def predictions(self, week):
+        p = pd.read_csv(self.path / week / "predictions.csv", parse_dates=["time_local"])
+        return p.set_index("time_local")
+
+
+def find_runs(run_dir, against):
+    runs = sorted(p for p in REPORTS.iterdir() if (p / "metrics_summary.csv").exists())
+    run_dir = Path(run_dir).resolve()
+    earlier = [p for p in runs if p.name < run_dir.name]
+    original = next((p for p in runs if p.name.endswith("_original")), None)
+    prev = Path(against).resolve() if against else (earlier[-1] if earlier else None)
+    return Run(run_dir), Run(prev) if prev else None, Run(original) if original and original != run_dir else None
+
+
+def changes(cur, prev):
+    """Model commits between the compared run and this run, oldest first."""
+    if not (cur.commit and prev and prev.commit):
+        return []
+    log = git("log", "--reverse", "--format=%h %s", f"{prev.commit}..{cur.commit}", "--", *MODEL_PATHS)
+    return [line.split(" ", 1) for line in log.splitlines() if line]
+
+
+def fmt(v, col):
+    return f"{v:.2f}" if "correlation" in col else f"{v:.1f}"
+
+
+def delta(new, old, col, better_low):
+    d = new - old
+    s = f"{d:+.2f}" if "correlation" in col else f"{d:+.1f}"
+    if better_low is None or float(s) == 0:  # no mark for changes that vanish in rounding
+        return s
+    return s + (" ✓" if (d < 0) == better_low else " ✗")
+
+
+def write_markdown(cur, prev, orig, commits):
+    out = [f"# Changes in run: {cur.label}", ""]
+    if prev:
+        out += [f"Compared with the previous run **{prev.label}** (`{prev.path.name}`)"
+                + (f" and the original baseline (`{orig.path.name}`)." if orig else ".")]
+    out += ["", "## What changed in the model", ""]
+    if commits:
+        out += [f"- `{h}` {s}" for h, s in commits]
+        if prev and prev.commit and cur.commit:
+            stat = git("diff", "--stat", f"{prev.commit}..{cur.commit}", "--", *MODEL_PATHS)
+            out += ["", "```", stat, "```"]
+    else:
+        out += ["- No committed model change since the compared run."]
+    if cur.dirty:
+        out += ["- Plus uncommitted changes, see `model.diff`."]
+    if prev and prev.dirty:
+        out += ["- Note: the compared run had uncommitted changes itself (its `model.diff`)."]
+
+    out += ["", "## Change in results", "", "✓ better, ✗ worse. Bias closer to zero is better.", ""]
+    cols = ["Score", "Week"]
+    if orig:
+        cols.append("Original")
+    if prev:
+        cols.append("Previous")
+    cols += ["This run"] + (["Δ previous"] if prev else []) + (["Δ original"] if orig else [])
+    out += ["| " + " | ".join(cols) + " |", "|" + "|".join([":--", ":--"] + ["--:"] * (len(cols) - 2)) + "|"]
+    for col, name, unit, low in SCORES:
+        for w in cur.weeks:
+            v = cur.metrics.at[w, col]
+            row = [f"{name}" + (f" ({unit})" if unit else ""), WEEK_NAMES.get(w, w)]
+            if orig:
+                row.append(fmt(orig.metrics.at[w, col], col))
+            if prev:
+                row.append(fmt(prev.metrics.at[w, col], col))
+            row.append(f"**{fmt(v, col)}**")
+            if col == "price_bias":  # better = closer to zero
+                for r in [x for x in (prev, orig) if x]:
+                    o = r.metrics.at[w, col]
+                    d = f"{v - o:+.1f}"
+                    row.append(d + ("" if round(abs(v), 1) == round(abs(o), 1) else (" ✓" if abs(v) < abs(o) else " ✗")))
+            else:
+                row += [delta(v, r.metrics.at[w, col], col, low) for r in (prev, orig) if r]
+            out.append("| " + " | ".join(row) + " |")
+    out += ["", "## Summary", "", "_To be written after looking at the figures._", ""]
+    (cur.path / "CHANGES.md").write_text("\n".join(out))
+
+
+def draw_slide(cur, prev, orig, commits):
+    st.use()
+    fig = plt.figure(figsize=(W, H), layout="none")
+    fig.text(0.05, 0.93, f"Run: {cur.label}", fontsize=22, fontweight="bold", color=st.TEXT, va="top")
+    sub = f"compared with the previous run “{prev.label}”" if prev else "no earlier run to compare with"
+    fig.text(0.05, 0.865, sub, fontsize=12.5, color=st.LABEL, va="top")
+    fig.text(0.05, 0.03, f"PyPSA-Eur backcast of Germany 2025 · {cur.path.name}", fontsize=8.5, color=st.FAINT)
+
+    # left column: what changed, score deltas
+    y = 0.79
+    fig.text(0.05, y, "What changed", fontsize=13.5, fontweight="bold", color=st.TEXT, va="top")
+    y -= 0.045
+    items = [s for _, s in commits] or ["No committed model change"]
+    if cur.dirty:
+        items.append("plus uncommitted changes (model.diff)")
+    for text in items[:6]:
+        lines = textwrap.wrap(text, 44)[:3]
+        fig.text(0.05, y, "•", fontsize=11, color=st.TEXT, va="top")
+        fig.text(0.064, y, "\n".join(lines), fontsize=11, color=st.TEXT, va="top", linespacing=1.3)
+        y -= 0.034 * len(lines) + 0.012
+    if len(items) > 6:
+        fig.text(0.064, y, f"… and {len(items) - 6} more (CHANGES.md)", fontsize=10, color=st.LABEL, va="top")
+        y -= 0.04
+
+    y = min(y - 0.03, 0.40)
+    fig.text(0.05, y, "Scores, previous → this run", fontsize=13.5, fontweight="bold", color=st.TEXT, va="top")
+    y -= 0.05
+    for col, name, unit, low in [SCORES[0], SCORES[3]]:
+        fig.text(0.05, y, f"{name}, {unit}", fontsize=11, color=st.LABEL, va="top")
+        y -= 0.035
+        for w in cur.weeks:
+            v = cur.metrics.at[w, col]
+            s = f"{WEEK_NAMES.get(w, w)}:  "
+            if prev:
+                o = prev.metrics.at[w, col]
+                s += f"{o:.1f} → {v:.1f}  ({v - o:+.1f})"
+            else:
+                s += f"{v:.1f}"
+            if orig:
+                s += f"   original {orig.metrics.at[w, col]:.1f}"
+            fig.text(0.064, y, s, fontsize=11, color=st.TEXT, va="top")
+            y -= 0.033
+        y -= 0.015
+
+    # right: price and curtailment per week
+    left, right, top, bottom = 0.42, 0.97, 0.80, 0.09
+    n = len(cur.weeks)
+    gap_x, gap_y = 0.07, 0.11
+    pw = (right - left - gap_x) * 0.55
+    cw = (right - left - gap_x) - pw
+    ph = (top - bottom - gap_y * (n - 1)) / n
+    for i, w in enumerate(cur.weeks):
+        yb = top - (i + 1) * ph - i * gap_y
+        c = cur.predictions(w)
+        p = prev.predictions(w) if prev else None
+        name = WEEK_NAMES.get(w, w)
+
+        ax = fig.add_axes([left, yb, pw, ph])
+        ax.plot(c.index, c["price_observed"], color=st.TEXT, lw=1.0, label="observed")
+        if p is not None:
+            ax.plot(p.index, p["price_model"], color=st.NEUTRAL, lw=1.2, label="previous run")
+        ax.plot(c.index, c["price_model"], color="#0072B2", lw=1.2, label="this run")
+        ax.set_title(f"Price DE-LU, {name} 2025, EUR/MWh", loc="left", fontsize=11)
+        ax.xaxis.set_major_formatter(plt.matplotlib.dates.DateFormatter("%a %d"))
+        ax.tick_params(labelsize=8)
+        if i == 0:
+            st.legend_squares(ax, [(st.TEXT, "observed"), (st.NEUTRAL, prev.label if prev else "previous"),
+                                   ("#0072B2", "this run")], loc="lower left", bbox_to_anchor=(0, 1.13),
+                              ncol=3, fontsize=8.5)
+
+        ax = fig.add_axes([left + pw + gap_x, yb, cw, ph])
+        day = lambda df, col: df[col].groupby(df.index.date).sum() / 1e3  # noqa: E731  MWh -> GWh
+        obs = day(c, "curtailment_observed")
+        x = range(len(obs))
+        series = [(obs, st.TEXT)]
+        if p is not None:
+            series.append((day(p, "curtailment_model"), st.NEUTRAL))
+        series.append((day(c, "curtailment_model"), "#0072B2"))
+        bw = 0.8 / len(series)
+        for k, (s, colr) in enumerate(series):
+            ax.bar([xi + (k - (len(series) - 1) / 2) * bw for xi in x], s.values, width=bw, color=colr,
+                   linewidth=0, zorder=2)
+        ax.set_xticks(list(x), [pd.Timestamp(d).strftime("%a") for d in obs.index])
+        ax.set_title(f"Curtailment, {name}, GWh/day", loc="left", fontsize=11)
+        ax.tick_params(labelsize=8)
+
+    fig.savefig(cur.path / "changes.png", dpi=200)
+    plt.close(fig)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("run", help="run folder, workshop/reports/<run>")
+    ap.add_argument("--against", help="run folder to compare with (default: the run before)")
+    a = ap.parse_args()
+    cur, prev, orig = find_runs(a.run, a.against)
+    if orig and prev and orig.path == prev.path:
+        orig = None  # the previous run is the original: one column is enough
+    commits = changes(cur, prev)
+    write_markdown(cur, prev, orig, commits)
+    draw_slide(cur, prev, orig, commits)
+    print(f"Wrote {cur.path / 'CHANGES.md'} and {cur.path / 'changes.png'}")
+
+
+if __name__ == "__main__":
+    main()

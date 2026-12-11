@@ -10,7 +10,8 @@
 # 1. solves both weeks (market and grid) and scores them (backcast_all),
 # 2. writes the report with the run name in every figure,
 # 3. archives it to its own folder workshop/reports/<date>_<time>_<name>/ together with what the model looked like
-#    (commit, changed files, diff of the model code),
+#    (commit, changed files, diff of the model code), with CHANGES.md and changes.png comparing it
+#    to the previous run and the original (workshop/compare_runs.py),
 # 4. commits only that folder and pushes it (git pull --rebase first).
 #
 # Commit your model change before the run, so the report points to it.
@@ -74,6 +75,8 @@ print(m[[c for c in cols if c in m]].rename(columns=cols).round(1).T.to_markdown
 git diff HEAD -- "${model_paths[@]}" > "${out}/model.diff"
 [ -s "${out}/model.diff" ] || rm "${out}/model.diff"
 cp workshop/calibration.py "${out}/calibration.py"
+# What changed against the previous run and the original, and what it did to the scores
+pixi run -q python workshop/compare_runs.py "$out" || echo "compare_runs.py failed, report is archived without CHANGES.md" >&2
 
 git add "$out"
 git commit -q -m "Report of run: ${label}" -- "$out"

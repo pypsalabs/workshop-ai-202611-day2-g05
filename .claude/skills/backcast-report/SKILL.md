@@ -35,8 +35,25 @@ used again later. Both group members use the same script, so all
 runs of the group end up in `workshop/reports/`; `workshop/reports/*/metrics_summary.csv` compares them.
 The first run, `..._original`, is the unchanged baseline.
 
-After the run, show the person the figures (read the PNGs in the new folder) and say what changed against
-the previous run and against `..._original`.
+The script also runs `workshop/compare_runs.py`, which writes into the run folder
+
+- `CHANGES.md`: the model commits since the previous run (and `model.diff` if uncommitted), a score table
+  previous / original / this run with deltas (✓ better, ✗ worse), and an empty "Summary" section,
+- `changes.png`: one 16:9 slide in the workshop style with what changed, hourly price and daily curtailment
+  of both weeks (observed, previous run, this run) and the MAE changes.
+
+Compare with another run than the one before: `pixi run python workshop/compare_runs.py workshop/reports/<run>
+--against workshop/reports/<other run>` (then commit the two files).
+
+After every run, always:
+
+1. Read `changes.png` and the other PNGs in the new folder and tell the person what changed against the
+   previous run and against `..._original`.
+2. Replace the placeholder under "Summary" in `CHANGES.md` with 3 to 6 sentences: what the change was and
+   why it should hold for any week of 2025, what it did to price and curtailment and through which mechanism
+   (generation mix, exchange, merit order, curtailment per technology), and whether the gain could be
+   overfitting to the training weeks.
+3. Commit `CHANGES.md` ("Summary of run: <name>"), `git pull --rebase`, push.
 
 A plain `snakemake backcast_all` still writes the report to `results/` (label "ohne Namen") but does not
 archive or share it.
