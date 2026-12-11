@@ -227,14 +227,14 @@ def write_csv(frames, fn):
 
 
 def plot_price(fn):
-    fig = plt.figure(figsize=(8.2, 7.6))
-    gs = fig.add_gridspec(2 * len(W), 1, height_ratios=[2.2, 1] * len(W))
-    rows = []
+    fig = plt.figure(figsize=(11.0, 7.6))
+    gs = fig.add_gridspec(2 * len(W), 2, height_ratios=[2.2, 1] * len(W), width_ratios=[3.2, 1])
+    rows, stats = [], {}
     for i, (week, w) in enumerate(W.items()):
         df = w["pred"]
         t = local(df.index)
         has_obs = "price_observed" in df
-        ax = fig.add_subplot(gs[2 * i])
+        ax = fig.add_subplot(gs[2 * i, 0])
         if has_obs:
             ax.plot(t, df.price_observed, color=OBSERVED, lw=1.2, label="Observed")
         ax.plot(t, df.price_model, color=MODEL, lw=1.4, label="Model")
@@ -245,17 +245,54 @@ def plot_price(fn):
         ax.set_title(title, loc="left")
         ax.legend(loc="upper right", ncols=2, frameon=False)
         day_axis(ax, t, labels=False)
-        ax = fig.add_subplot(gs[2 * i + 1])
+
+        # right, top: weekly mean price, model and observed
+        ax = fig.add_subplot(gs[2 * i, 1])
+        means = {"Model": df.price_model.mean()}
+        if has_obs:
+            means = {"Observed": df.price_observed.mean(), **means}
+        x = np.arange(len(means))
+        ax.bar(x, list(means.values()), width=0.6, linewidth=0, zorder=2,
+               color=[MODEL if k == "Model" else OBSERVED for k in means])
+        label_bars(ax, x, np.array(list(means.values())), fmt="{:.1f}")
+        ax.set_xticks(x, list(means))
+        ax.margins(y=0.15)
+        ax.axhline(0, color=st.TEXT, lw=0.5)
+        ax.set_title("Weekly mean, EUR/MWh", loc="left", fontsize=8.5)
+
+        ax = fig.add_subplot(gs[2 * i + 1, 0])
         if has_obs:
             d = df.price_model - df.price_observed
+            n = int(d.notna().sum())
+            mae, sd = d.abs().sum() / n, d.std()
             ax.bar(t, d, width=1 / 24, align="edge", color=np.where(d >= 0, MODEL, st.VERMILLION), linewidth=0)
             ax.axhline(0, color=st.TEXT, lw=0.5)
-            ax.set_title(f"Model minus observed, EUR/MWh — mean {d.mean():+.1f}, mean absolute {d.abs().mean():.1f}",
-                         loc="left", fontsize=8.5)
+            ax.set_title(f"Model minus observed, EUR/MWh — mean {d.mean():+.1f}, std. dev. {sd:.1f}, "
+                         f"mean absolute {mae:.1f}", loc="left", fontsize=8.5)
+            # right, bottom: error statistics of the hourly difference
+            ax2 = fig.add_subplot(gs[2 * i + 1, 1])
+            vals = {"Bias": d.mean(), "Std. dev.": sd, "MAE": mae}
+            x = np.arange(len(vals))
+            v = np.array(list(vals.values()))
+            ax2.bar(x, v, width=0.6, linewidth=0, zorder=2,
+                    color=[MODEL if v[0] >= 0 else st.VERMILLION, st.TICK, st.TICK])
+            label_bars(ax2, x, v, fmt="{:.1f}")
+            ax2.set_xticks(x, list(vals))
+            ax2.tick_params(axis="x", length=0, pad=6)
+            ax2.set_ylim(min(0, v.min()) * 2.6 - 0.05 * v.max(), v.max() * 1.25)
+            ax2.axhline(0, color=st.TEXT, lw=0.5)
+            ax2.set_title(f"Model − obs., EUR/MWh ({n} h)", loc="left", fontsize=8.5)
+            stats[week] = {"price_model_mean": df.price_model.mean(),
+                           "price_observed_mean": df.price_observed.mean(), "bias": d.mean(),
+                           "std_dev": sd, "mae": mae, "hours": n}
         rows.append(df.filter(like="price"))
         day_axis(ax, t)
     write_csv(dict(zip(W, rows)), fn.with_suffix(".csv"))
-    save(fig, fn, "Day-ahead price DE-LU (market run)", [SRC_PRICE])
+    if stats:
+        pd.DataFrame(stats).T.rename_axis("week").round(3).to_csv(fn.with_name("market_price_stats.csv"))
+    save(fig, fn, "Day-ahead price DE-LU (market run)",
+         [SRC_PRICE + ". Std. dev.: standard deviation of the hourly difference model − observed. "
+          "MAE: sum of the absolute hourly differences divided by the number of hours"])
 
 
 def plot_exchange(fn):

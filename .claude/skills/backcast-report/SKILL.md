@@ -69,7 +69,7 @@ Code: `scripts/backcast/report.py`.
 
 | Figure | Run | Content | Observed |
 |---|---|---|---|
-| `market_price.png` | market | price DE-LU | `data/backcast/observed/` |
+| `market_price.png` | market | price DE-LU hourly, weekly mean, model − observed with bias, standard deviation and MAE (sum of absolute hourly differences / hours; `market_price_stats.csv`) | `data/backcast/observed/` |
 | `market_exchange.png` | market | net exports of DE-LU per neighbour, hourly and weekly | Energy-Charts cbet |
 | `market_generation.png` | market | generation in Germany by technology group, with load | Energy-Charts public_power |
 | `market_res_map.png` | market | wind (on- and offshore) and solar energy per node, DE totals | Energy-Charts public_power (totals) |
