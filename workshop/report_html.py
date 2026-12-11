@@ -131,6 +131,10 @@ def run_data(run):
             d["merit"] = {"x": rnd(np.r_[start, mo.cum_gw_end.values[-1]], 3),
                           "y": rnd(np.r_[mo.marginal_cost.values, mo.marginal_cost.values[-1]], 2),
                           "group": mo.group.tolist() + [mo.group.iloc[-1]]}
+            grp = mo.assign(w=mo.marginal_cost * mo.available_mw).groupby("group")[["available_mw", "p_nom_mw", "w"]].sum()
+            grp = grp[grp.available_mw > 1]
+            d["merit_groups"] = {g: {"mc": r.w / r.available_mw, "avail": r.available_mw / 1e3,
+                                     "pnom": r.p_nom_mw / 1e3} for g, r in grp.iterrows()}
 
         ll = tabs["grid_line_loading"].get(w)
         if ll is not None:
@@ -200,6 +204,7 @@ TEMPLATE = r"""<!DOCTYPE html>
   th { color:var(--label); font-weight:600; border-bottom:1px solid var(--ink); }
   td:first-child, th:first-child { text-align:left; }
   td.best { font-weight:700; }
+  .mgtab { flex:1 1 380px; align-self:center; }
   td.slack { color:#D55E00; font-weight:600; text-align:left; }
   .commit { color:var(--tick); font-size:11.5px; text-align:left; white-space:normal; max-width:420px; }
 </style></head><body>
@@ -248,7 +253,9 @@ sind kostenpflichtig). Gestrichelt: mittlere Last der Woche.</p>
 <div class="row"><div id="merit" class="chart wide"></div></div>
 <p class="note">Angebotskurve je gewähltem Lauf nach Technologie, wie im PNG des Laufs: verfügbare Leistung bei mittlerer
 Verfügbarkeit der Woche, Grenzkosten. Gestrichelt: minimale, mittlere und maximale Last im Modell; Linie: mittlerer
-Preis des Laufs, gepunktet: mittlerer beobachteter Preis.</p>
+Preis des Laufs, gepunktet: mittlerer beobachteter Preis. Tabelle rechts: je Kategorie mittlere Grenzkosten
+(gewichtet mit der verfügbaren Leistung), verfügbare Leistung (installierte Leistung × mittleres p_max_pu der Woche),
+installierte Leistung und deren Verhältnis. Speicher, Pumpspeicher und Importe sind nicht in der Kurve.</p>
 <div id="merit_runs"></div>
 <p class="note">Empirische Merit Order: stündlicher Day-Ahead-Preis über der Residuallast in Deutschland (Last − Wind −
 Solar), beobachtet (Energy-Charts / SMARD) und je Lauf (Marktlauf, Erzeugung nach Abregelung). Importe, Exporte und
@@ -462,7 +469,19 @@ function meritRuns() {
   [...box.children].forEach(c => { Plotly.purge(c); c.remove(); });
   runs().filter(r => r.weeks[week].merit).forEach(r => {
     const w = r.weeks[week], m = w.merit, div = document.createElement("div");
-    div.className = "chart wide"; box.appendChild(div);
+    const row = document.createElement("div"); row.className = "row"; box.appendChild(row);
+    div.className = "chart wide"; row.appendChild(div);
+    if (w.merit_groups) {
+      const tb = document.createElement("div"); tb.className = "mgtab"; row.appendChild(tb);
+      const gs = Object.keys(GROUPS).filter(g => w.merit_groups[g]).concat(Object.keys(w.merit_groups).filter(g => !(g in GROUPS)));
+      let h = `<table><tr><th>${r.label}</th><th>Ø Grenzkosten<br>EUR/MWh</th><th>verfügbar<br>GW</th><th>installiert<br>GW</th><th>Verfügbar-<br>keit</th></tr>`;
+      gs.forEach(g => { const v = w.merit_groups[g];
+        h += `<tr><td><span class="sw" style="background:${GROUPS[g]||"#aaaaaa"}"></span> ${g}</td><td>${fmt(v.mc,1)}</td>` +
+             `<td>${fmt(v.avail,1)}</td><td>${fmt(v.pnom,1)}</td><td>${fmt(100*v.avail/v.pnom,0)} %</td></tr>`; });
+      const ta = gs.reduce((a,g) => a + w.merit_groups[g].avail, 0), tp = gs.reduce((a,g) => a + w.merit_groups[g].pnom, 0);
+      h += `<tr><td><b>Summe</b></td><td></td><td><b>${fmt(ta,1)}</b></td><td><b>${fmt(tp,1)}</b></td><td>${fmt(100*ta/tp,0)} %</td></tr></table>`;
+      tb.innerHTML = h;
+    }
     const seg = {};
     for (let i = 0; i < m.x.length - 1; i++) {
       const g = m.group[i], wd = m.x[i+1] - m.x[i];
