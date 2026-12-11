@@ -35,4 +35,14 @@ config/backcast_mustrun.yaml | 20 ++++++++++++++++++++
 
 ## Summary
 
-_To be written after looking at the figures._
+Two changes on top of "NTC new":
+- **Must-run:** a monthly must-run for German lignite, coal, CCGT, oil and biomass, with biomass capped at its 2024 output band.
+- **Wind and solar bids below zero,** in tranches by support scheme.
+
+Both rest on 2024 data or on the rules of the support schemes, not on the training weeks, so they should hold for any week of 2025.
+
+**January:** the price MAE improves from 22.3 to 20.6 EUR/MWh. Biomass now matches observed output (+64 GWh instead of about double). Monday and Tuesday are still about 50 EUR/MWh too expensive: observed prices fell to 10–40 EUR/MWh. The model's gas output is 755 GWh too low and its wind 860 GWh (on- and offshore) too high, so this gap is not a must-run problem.
+
+**June:** the bias worsens from -17 to -21 EUR/MWh (MAE 22.3 to 24.1). The must-run adds about 9 GW of fixed supply in every hour, and the bids let midday prices fall below zero (about -10 EUR/MWh, close to observed on Mon, Tue and Sun). But evening and night prices are 20–50 EUR/MWh too low, because the model has too much solar (+894 GWh) and offshore wind (+360 GWh). Lignite runs almost only at its must-run of 3 GW, against about 7 GW observed. Modelled curtailment falls from 170 to 120 GWh (observed about 230), and its correlation drops a little.
+
+Both changes look physically right. The poorer June scores come mainly from the oversupply of solar and offshore wind, which they make more visible. The two effects can't be separated in this run: a run with must-run only would show what each one does.
