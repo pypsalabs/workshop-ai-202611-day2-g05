@@ -196,7 +196,7 @@ def draw_trade_table(fig, trade, y):
             for k, (x, v) in enumerate(zip(xs, vals)):
                 fig.text(x, y, f"{v / 1e3:.1f}", fontsize=9.5, va="top", ha="right",
                          color=st.TICK if k == 0 else st.TEXT, fontweight="normal" if k == 0 else "bold")
-        y -= 0.0225
+        y -= 0.021
     sums = de[de.source == "published"].groupby("week")[["before_export", "after_export",
                                                          "before_import", "after_import"]].sum()
     fig.add_artist(plt.Line2D([0.05, x_imp[-1]], [y + 0.002, y + 0.002], color=st.GRID, lw=0.6))
@@ -208,7 +208,7 @@ def draw_trade_table(fig, trade, y):
             fig.text(x, y, f"{v / 1e3:.1f}", fontsize=9.5, va="top", ha="right",
                      color=st.TICK if k == 0 else st.TEXT, fontweight="normal" if k == 0 else "bold")
     if not np_limit.empty:  # limit on the sum of the Core borders
-        y -= 0.0225
+        y -= 0.021
         fig.text(0.05, y, "Core NP", fontsize=9.5, color=st.TEXT, va="top")
         for xs, col in ((x_exp, "export"), (x_imp, "import")):
             vals = [np_limit[f"before_{col}"].iloc[0]] + [np_limit.at[w, f"after_{col}"] for w in weeks]
@@ -254,7 +254,7 @@ def draw_slide(cur, prev, orig, commits):
     if len(items) > max_items:
         fig.text(0.064, y, f"… and {len(items) - max_items} more (CHANGES.md)", fontsize=10, color=st.LABEL,
                  va="top")
-        y -= 0.035
+        y -= 0.03
 
     if trade is not None:
         y = draw_trade_table(fig, trade, y - 0.01)

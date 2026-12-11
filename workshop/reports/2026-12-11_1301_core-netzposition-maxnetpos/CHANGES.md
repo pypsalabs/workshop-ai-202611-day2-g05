@@ -13,6 +13,38 @@ rules/backcast.smk      |  1 +
 ```
 - Plus uncommitted changes, see `model.diff`.
 
+## Cross-border trade capacity of the market run, MW
+
+Before: lines at s_nom x s_max_pu plus DC links. After: published trade limits (JAO maxBex / NTC), mean over the scored days of the week. Export = from the first zone to the second.
+
+| Border | Export before | Export January | Export June | Import before | Import January | Import June | Source |
+|:--|--:|--:|--:|--:|--:|--:|:--|
+| DE-AT | 7,007 | 5,736 | 5,355 | 7,007 | 5,051 | 4,599 | published |
+| DE-BE | 1,688 | 6,105 | 5,913 | 1,688 | 6,918 | 5,452 | published |
+| DE-CH | 13,951 | 13,951 | 13,951 | 13,951 | 13,951 | 13,951 | no data, lines kept |
+| DE-CZ | 4,755 | 3,400 | 2,556 | 4,755 | 5,793 | 4,974 | published |
+| DE-DK1 | 5,005 | 2,500 | 2,500 | 5,005 | 2,500 | 2,456 | published |
+| DE-DK2 | 600 | 1,000 | 1,000 | 600 | 985 | 985 | published |
+| DE-FR | 4,731 | 7,065 | 7,525 | 4,731 | 5,508 | 3,368 | published |
+| DE-NL | 9,509 | 2,674 | 2,788 | 9,509 | 6,019 | 4,661 | published |
+| DE-NO2 | 1,400 | 1,400 | 1,400 | 1,400 | 1,444 | 1,444 | published |
+| DE-PL | 4,880 | 2,912 | 2,680 | 4,880 | 4,057 | 4,117 | published |
+| DE-SE4 | 600 | 600 | 600 | 600 | 615 | 615 | published |
+| AT-CH | 3,066 | 3,066 | 3,066 | 3,066 | 3,066 | 3,066 | no data, lines kept |
+| AT-CZ | 3,191 | 3,994 | 2,805 | 3,191 | 4,808 | 3,678 | published |
+| BE-FR | 4,809 | 6,666 | 4,844 | 4,809 | 7,694 | 3,258 | published |
+| BE-NL | 4,755 | 3,856 | 2,827 | 4,755 | 4,132 | 4,198 | published |
+| CH-FR | 7,945 | 7,945 | 7,945 | 7,945 | 7,945 | 7,945 | no data, lines kept |
+| CZ-PL | 3,191 | 4,442 | 3,767 | 3,191 | 2,518 | 2,745 | published |
+| DK1-DK2 | 600 | 578 | 536 | 600 | 587 | 569 | published |
+| DK1-NL | 700 | 700 | 658 | 700 | 700 | 658 | published |
+| DK1-NO2 | 1,632 | 1,632 | 1,632 | 1,632 | 1,632 | 1,632 | published |
+| DK1-SE3 | 740 | 693 | 653 | 715 | 707 | 699 | published |
+| DK2-SE4 | 1,300 | 1,525 | 1,020 | 1,700 | 1,246 | 1,095 | published |
+| NL-NO2 | 700 | 700 | 700 | 700 | 723 | 723 | published |
+| PL-SE4 | 600 | 600 | 600 | 600 | 600 | 600 | published |
+| DE net position in Core | 32,570 | 13,987 | 12,756 | 32,570 | 17,665 | 15,091 | maxNetPos |
+
 ## Change in results
 
 ✓ better, ✗ worse. Bias closer to zero is better.
@@ -34,4 +66,4 @@ rules/backcast.smk      |  1 +
 
 ## Summary
 
-_To be written after looking at the figures._
+The maxBex limits per border stay, and in addition the Core net position of DE-LU is limited to the range JAO publishes before the auction (maxNetPos: on average about 13 to 14 GW export and 15 to 18 GW import, against about 33 GW for the German Core borders summed); ALEGrO gets its own range of ±1 GW. Only pre-auction data is used, so the rule holds for every week of 2025, the test week included; nothing is fitted to the training weeks. The limit binds: at the June export peak (Sat 28 June, 09:00 UTC) the German Core exports stop at 14.3 GW. But the surplus now leaves through Switzerland, whose borders still have their physical lines (14 GW, no public trade capacities): 12.3 GW to CH in that hour, and 12.6 GW on average in the 30 hours with the highest exports. Total net exports therefore hardly drop (June peak 31.0 → 28.7 GW, January mean unchanged at 5.1 GW against 0.9 GW observed), and the scores barely move: price MAE unchanged in January and −0.9 EUR/MWh in June, curtailment MAE −1.4 GWh/day in June. Next step: trade limits for the Swiss borders (ENTSO-E or JAO with an API key). Note: RUN.md and model.diff list uncommitted files of a second session (flow-based constraints); they are switched off (backcast: flow_based: false) and did not affect this run.
