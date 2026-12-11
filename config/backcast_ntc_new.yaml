@@ -1,0 +1,17 @@
+# SPDX-FileCopyrightText: Contributors to PyPSA-Eur <https://github.com/pypsa/pypsa-eur>
+#
+# SPDX-License-Identifier: CC0-1.0
+#
+# Run "NTC new": the 2024 schedule caps on the German Core and Swiss borders on
+# top of the run "Brennstoffpreise 2025" (fuel and CO2 prices of the day, no
+# must-run, no unit commitment), so the change of the trade limits is seen on
+# its own. Use after config/config.backcast.yaml:
+#   workshop/run_backcast.sh "NTC new" config/backcast_ntc_new.yaml
+backcast:
+  calibration_options:
+    trade_limits: true
+    schedule_limits: true
+    fuel_prices: true
+    mustrun: false
+    unit_commitment: false
+    res_bids: false
