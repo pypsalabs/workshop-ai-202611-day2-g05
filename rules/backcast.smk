@@ -64,6 +64,8 @@ rule solve_week:
         network=resources(f"networks/backcast_{BACKCAST_HORIZON}.nc"),
         calibration=config_provider("backcast", "calibration", default=[]),
         custom_extra_functionality=input_custom_extra_functionality,
+        # read by workshop/calibration.py (Nordic boundary prices); listed so changes rerun the solves
+        nordic_prices="data/backcast/nordic_prices_2024.csv",
     output:
         network=BACKCAST_DIR + "weeks/{week}/solved_{variant}.nc",
     log:
