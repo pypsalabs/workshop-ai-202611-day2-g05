@@ -71,6 +71,7 @@ rule solve_week:
         wind_capacity="data/backcast/wind_capacity_2025.csv",
         # read by workshop/calibration.py (cross-border trade limits, market run)
         ntc="data/backcast/ntc_2025.csv",
+        maxnetpos="data/backcast/maxnetpos_2025.csv",
     output:
         network=BACKCAST_DIR + "weeks/{week}/solved_{variant}.nc",
     log:
@@ -78,7 +79,6 @@ rule solve_week:
         python=BACKCAST_DIR + "weeks/{week}/logs/python_{variant}.log",
     benchmark:
         RESULTS + "benchmarks/backcast/solve_week_{week}_{variant}"
-        maxnetpos="data/backcast/maxnetpos_2025.csv",
     threads: solver_threads
     resources:
         mem_mb=config_provider("solving", "mem_mb"),
